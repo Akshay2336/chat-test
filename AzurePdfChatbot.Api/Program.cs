@@ -1,8 +1,56 @@
 
+using AzurePdfChatbot.Api.Data;
 using AzurePdfChatbot.Api.Models;
 using AzurePdfChatbot.Api.Services;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
+using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Configure JWT authentication and token validation.
+var jwtKey = builder.Configuration["Jwt:Key"];
+
+if (string.IsNullOrWhiteSpace(jwtKey))
+{
+    throw new InvalidOperationException(
+        "JWT signing key is missing from configuration.");
+}
+
+var jwtKeyBytes = Convert.FromBase64String(jwtKey);
+
+if (jwtKeyBytes.Length < 32)
+{
+    throw new InvalidOperationException(
+        "JWT signing key must contain at least 32 bytes.");
+}
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = builder.Configuration["Jwt:Issuer"],
+
+            ValidateAudience = true,
+            ValidAudience = builder.Configuration["Jwt:Audience"],
+
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+
+            IssuerSigningKey = new SymmetricSecurityKey(jwtKeyBytes),
+
+            ClockSkew = TimeSpan.FromSeconds(30)
+        };
+    });
+
+// Enable authorization policies.
+builder.Services.AddAuthorization();
 
 // Register OpenAPI services.
 builder.Services.AddOpenApi();
@@ -19,7 +67,22 @@ builder.Services.AddCors(options =>
     });
 });
 
+// Register Entity Framework Core.
+builder.Services.AddDbContext<ApplicationDbContext>(options =>
+    options.UseSqlServer(
+        builder.Configuration.GetConnectionString("DefaultConnection")));
+
 // Register application services.
+builder.Services.AddScoped<BusinessRegistrationService>();
+builder.Services.AddScoped<AuthenticationService>();
+builder.Services.AddScoped<ChatbotManagementService>();
+builder.Services.AddScoped<DocumentManagementService>();
+builder.Services.AddScoped<DocumentProcessingService>();
+
+// Register ASP.NET Core password hashing service.
+builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
+
+// Register Azure and PDF processing services.
 builder.Services.AddSingleton<BlobStorageService>();
 builder.Services.AddSingleton<PdfExtractionService>();
 builder.Services.AddSingleton<TextChunkingService>();
@@ -36,16 +99,11 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
-// Enable CORS for local React development.
 app.UseCors("ReactFrontend");
-
-// Redirect HTTP requests to HTTPS.
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseHttpsRedirection();
-
-// Serve index.html as the default page.
 app.UseDefaultFiles();
-
-// Serve React static files from wwwroot.
 app.UseStaticFiles();
 
 // API welcome endpoint.
@@ -67,6 +125,573 @@ app.MapGet("/health", () =>
         message = "Azure PDF Chatbot API is running."
     });
 });
+
+// Business registration endpoint.
+app.MapPost(
+    "/api/auth/register",
+    async (
+        RegisterBusinessRequest request,
+        BusinessRegistrationService registrationService,
+        ILogger<Program> logger) =>
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(request.BusinessName) ||
+                string.IsNullOrWhiteSpace(request.FullName) ||
+                string.IsNullOrWhiteSpace(request.Email) ||
+                string.IsNullOrWhiteSpace(request.Password))
+            {
+                return Results.BadRequest(new
+                {
+                    message = "All registration fields are required."
+                });
+            }
+
+            if (!new EmailAddressAttribute().IsValid(request.Email))
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Please enter a valid email address."
+                });
+            }
+
+            if (request.Password.Length < 8)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Password must contain at least 8 characters."
+                });
+            }
+
+            var result = await registrationService.RegisterAsync(request);
+
+            if (!result.Success)
+            {
+                return Results.Conflict(new
+                {
+                    message = result.Message
+                });
+            }
+
+            return Results.Ok(new
+            {
+                status = "Success",
+                message = result.Message
+            });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Business registration failed.");
+
+            return Results.Problem(
+                detail: "An error occurred during registration.",
+                statusCode: 500);
+        }
+    });
+
+// Business owner login endpoint.
+app.MapPost(
+    "/api/auth/login",
+    async (
+        LoginRequest request,
+        AuthenticationService authenticationService,
+        ILogger<Program> logger) =>
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(request.Email) ||
+                string.IsNullOrWhiteSpace(request.Password))
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Email and password are required."
+                });
+            }
+
+            if (!new EmailAddressAttribute().IsValid(request.Email))
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Please enter a valid email address."
+                });
+            }
+
+            if (request.Password.Length < 8)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Password must contain at least 8 characters."
+                });
+            }
+
+            LoginResponse? response =
+                await authenticationService.LoginAsync(request);
+
+            if (response == null)
+            {
+                return Results.Unauthorized();
+            }
+
+            return Results.Ok(response);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "User login failed.");
+
+            return Results.Problem(
+                detail: "An error occurred during login.",
+                statusCode: 500);
+        }
+    });
+
+// Protected endpoint to retrieve authenticated user information.
+app.MapGet(
+    "/api/auth/me",
+    (HttpContext httpContext) =>
+    {
+        var userId = httpContext.User.FindFirst(
+            ClaimTypes.NameIdentifier)?.Value;
+
+        var businessId = httpContext.User.FindFirst(
+            "businessId")?.Value;
+
+        var fullName = httpContext.User.FindFirst(
+            ClaimTypes.Name)?.Value;
+
+        var email = httpContext.User.FindFirst(
+            ClaimTypes.Email)?.Value;
+
+        var role = httpContext.User.FindFirst(
+            ClaimTypes.Role)?.Value;
+
+        return Results.Ok(new
+        {
+            userId,
+            businessId,
+            fullName,
+            email,
+            role
+        });
+    })
+    .RequireAuthorization();
+
+// Create a chatbot for the authenticated business.
+app.MapPost(
+    "/api/chatbots",
+    async (
+        CreateChatbotRequest request,
+        HttpContext httpContext,
+        ChatbotManagementService chatbotService) =>
+    {
+        var businessIdValue = httpContext.User
+            .FindFirst("businessId")?.Value;
+
+        var userIdValue = httpContext.User
+            .FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        if (!Guid.TryParse(businessIdValue, out Guid businessId) ||
+            !Guid.TryParse(userIdValue, out Guid userId))
+        {
+            return Results.Unauthorized();
+        }
+
+        if (string.IsNullOrWhiteSpace(request.ChatbotName))
+        {
+            return Results.BadRequest(new
+            {
+                message = "Chatbot name is required."
+            });
+        }
+
+        var response = await chatbotService.CreateChatbotAsync(
+            request,
+            businessId,
+            userId);
+
+        return Results.Created(
+            $"/api/chatbots/{response.ChatbotId}",
+            response);
+    })
+    .RequireAuthorization();
+
+// Get all chatbots belonging to the authenticated business.
+app.MapGet(
+    "/api/chatbots",
+    async (
+        HttpContext httpContext,
+        ChatbotManagementService chatbotService) =>
+    {
+        var businessIdValue = httpContext.User
+            .FindFirst("businessId")?.Value;
+
+        if (!Guid.TryParse(businessIdValue, out Guid businessId))
+        {
+            return Results.Unauthorized();
+        }
+
+        var chatbots = await chatbotService.GetChatbotsAsync(businessId);
+
+        return Results.Ok(chatbots);
+    })
+    .RequireAuthorization();
+
+// Get a single chatbot belonging to the authenticated business.
+app.MapGet(
+    "/api/chatbots/{chatbotId:guid}",
+    async (
+        Guid chatbotId,
+        HttpContext httpContext,
+        ChatbotManagementService chatbotService) =>
+    {
+        var businessIdValue = httpContext.User
+            .FindFirst("businessId")?.Value;
+
+        if (!Guid.TryParse(businessIdValue, out Guid businessId))
+        {
+            return Results.Unauthorized();
+        }
+
+        var chatbot = await chatbotService.GetChatbotByIdAsync(
+            chatbotId,
+            businessId);
+
+        if (chatbot == null)
+        {
+            return Results.NotFound(new
+            {
+                message = "Chatbot not found."
+            });
+        }
+
+        return Results.Ok(chatbot);
+    })
+    .RequireAuthorization();
+
+// Update a chatbot belonging to the authenticated business.
+app.MapPut(
+    "/api/chatbots/{chatbotId:guid}",
+    async (
+        Guid chatbotId,
+        UpdateChatbotRequest request,
+        HttpContext httpContext,
+        ChatbotManagementService chatbotService) =>
+    {
+        var businessIdValue = httpContext.User
+            .FindFirst("businessId")?.Value;
+
+        if (!Guid.TryParse(businessIdValue, out Guid businessId))
+        {
+            return Results.Unauthorized();
+        }
+
+        if (string.IsNullOrWhiteSpace(request.ChatbotName))
+        {
+            return Results.BadRequest(new
+            {
+                message = "Chatbot name is required."
+            });
+        }
+
+        var updatedChatbot = await chatbotService.UpdateChatbotAsync(
+            chatbotId,
+            businessId,
+            request);
+
+        if (updatedChatbot == null)
+        {
+            return Results.NotFound(new
+            {
+                message = "Chatbot not found."
+            });
+        }
+
+        return Results.Ok(updatedChatbot);
+    })
+    .RequireAuthorization();
+
+// Deactivate a chatbot belonging to the authenticated business.
+app.MapPost(
+    "/api/chatbots/{chatbotId:guid}/deactivate",
+    async (
+        Guid chatbotId,
+        HttpContext httpContext,
+        ChatbotManagementService chatbotService) =>
+    {
+        var businessIdValue = httpContext.User
+            .FindFirst("businessId")?.Value;
+
+        if (!Guid.TryParse(businessIdValue, out Guid businessId))
+        {
+            return Results.Unauthorized();
+        }
+
+        var deactivated = await chatbotService.DeactivateChatbotAsync(
+            chatbotId,
+            businessId);
+
+        if (!deactivated)
+        {
+            return Results.NotFound(new
+            {
+                message = "Chatbot not found."
+            });
+        }
+
+        return Results.Ok(new
+        {
+            status = "Success",
+            message = "Chatbot deactivated successfully.",
+            chatbotId,
+            isActive = false
+        });
+    })
+    .RequireAuthorization();
+
+// Upload a PDF document for a specific chatbot.
+app.MapPost(
+    "/api/chatbots/{chatbotId:guid}/documents",
+    async (
+        Guid chatbotId,
+        IFormFile file,
+        HttpContext httpContext,
+        DocumentManagementService documentService,
+        ILogger<Program> logger,
+        CancellationToken cancellationToken) =>
+    {
+        try
+        {
+            var businessIdValue = httpContext.User
+                .FindFirst("businessId")?.Value;
+
+            if (!Guid.TryParse(businessIdValue, out Guid businessId))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (file == null || file.Length == 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Please select a PDF file to upload."
+                });
+            }
+
+            const long maxFileSize = 10 * 1024 * 1024;
+
+            if (file.Length > maxFileSize)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "The PDF file must not exceed 10 MB."
+                });
+            }
+
+            if (!string.Equals(
+                Path.GetExtension(file.FileName),
+                ".pdf",
+                StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Only PDF files are allowed."
+                });
+            }
+
+            if (!string.Equals(
+                file.ContentType,
+                "application/pdf",
+                StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.BadRequest(new
+                {
+                    message = "The uploaded file must have PDF content type."
+                });
+            }
+
+            await using Stream fileStream = file.OpenReadStream();
+
+            var response = await documentService.UploadPdfAsync(
+                fileStream,
+                file.FileName,
+                businessId,
+                chatbotId,
+                cancellationToken);
+
+            if (response == null)
+            {
+                return Results.NotFound(new
+                {
+                    message = "Active chatbot not found."
+                });
+            }
+
+            return Results.Created(
+                $"/api/chatbots/{chatbotId}/documents/{response.DocumentId}",
+                response);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "PDF document upload failed.");
+
+            return Results.Problem(
+                detail: "An error occurred while uploading the PDF.",
+                statusCode: 500);
+        }
+    })
+    .RequireAuthorization()
+    .DisableAntiforgery();
+
+// Get all documents uploaded to a specific chatbot.
+app.MapGet(
+    "/api/chatbots/{chatbotId:guid}/documents",
+    async (
+        Guid chatbotId,
+        HttpContext httpContext,
+        DocumentManagementService documentService,
+        CancellationToken cancellationToken) =>
+    {
+        var businessIdValue = httpContext.User
+            .FindFirst("businessId")?.Value;
+
+        if (!Guid.TryParse(businessIdValue, out Guid businessId))
+        {
+            return Results.Unauthorized();
+        }
+
+        var documents = await documentService.GetDocumentsAsync(
+            businessId,
+            chatbotId,
+            cancellationToken);
+
+        return Results.Ok(documents);
+    })
+    .RequireAuthorization();
+
+// Process an uploaded PDF and index its content in Azure AI Search.
+app.MapPost(
+    "/api/chatbots/{chatbotId:guid}/documents/{documentId:guid}/process",
+    async (
+        Guid chatbotId,
+        Guid documentId,
+        HttpContext httpContext,
+        DocumentProcessingService processingService,
+        ILogger<Program> logger,
+        CancellationToken cancellationToken) =>
+    {
+        try
+        {
+            var businessIdValue = httpContext.User
+                .FindFirst("businessId")?.Value;
+
+            if (!Guid.TryParse(businessIdValue, out Guid businessId))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (documentId == Guid.Empty)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "A valid document ID is required."
+                });
+            }
+
+            int indexedChunks =
+                await processingService.ProcessDocumentAsync(
+                    businessId,
+                    chatbotId,
+                    documentId,
+                    cancellationToken);
+
+            return Results.Ok(new
+            {
+                status = "Success",
+                message = "Document processed and indexed successfully.",
+                documentId,
+                chatbotId,
+                indexedChunks
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Document processing request was rejected.");
+
+            return Results.Conflict(new
+            {
+                message = ex.Message
+            });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "Document processing failed for {DocumentId}.",
+                documentId);
+
+            return Results.Problem(
+                detail: "An error occurred while processing the document.",
+                statusCode: 500);
+        }
+    })
+    .RequireAuthorization();
+
+// Test connection to Azure SQL Database.
+app.MapGet(
+    "/api/database/test",
+    async (ApplicationDbContext dbContext) =>
+    {
+        try
+        {
+            await dbContext.Database.OpenConnectionAsync();
+            await dbContext.Database.CloseConnectionAsync();
+
+            return Results.Ok(new
+            {
+                status = "Success",
+                message = "Connected to Azure SQL Database successfully."
+            });
+        }
+        catch (Exception ex)
+        {
+            return Results.Problem(
+                detail: ex.Message,
+                statusCode: 500);
+        }
+    });
+
+// Verify EF Core can read all six existing SQL tables.
+app.MapGet(
+    "/api/database/test-tables",
+    async (ApplicationDbContext dbContext) =>
+    {
+        try
+        {
+            var result = new
+            {
+                Businesses = await dbContext.Businesses.CountAsync(),
+                Users = await dbContext.Users.CountAsync(),
+                Chatbots = await dbContext.Chatbots.CountAsync(),
+                Documents = await dbContext.Documents.CountAsync(),
+                ChatbotUsage = await dbContext.ChatbotUsage.CountAsync(),
+                ChatbotDomains = await dbContext.ChatbotDomains.CountAsync()
+            };
+
+            return Results.Ok(new
+            {
+                status = "Success",
+                message = "EF Core can access all six database tables.",
+                tables = result
+            });
+        }
+        catch (Exception ex)
+        {
+            return Results.Problem(
+                detail: ex.Message,
+                statusCode: 500);
+        }
+    });
 
 // Test downloading the PDF from Blob Storage.
 app.MapGet(
@@ -177,8 +802,7 @@ app.MapGet(
                 "This is a test sentence for generating embeddings.";
 
             ReadOnlyMemory<float> vector =
-                await embeddingService.GenerateEmbeddingAsync(
-                    sampleText);
+                await embeddingService.GenerateEmbeddingAsync(sampleText);
 
             return Results.Ok(new
             {
@@ -225,7 +849,6 @@ app.MapGet(
     });
 
 // Manual PDF indexing endpoint.
-// The existing 1,344 chunks are already indexed.
 // Do not run this endpoint again.
 app.MapPost(
     "/api/pdf/index",
@@ -251,11 +874,13 @@ app.MapPost(
         }
     });
 
-// Diagnostic endpoint for vector search.
+// Diagnostic endpoint for tenant-isolated vector search.
 app.MapPost(
     "/api/search/test-vector",
     async (
         ChatRequest request,
+        HttpContext httpContext,
+        ChatbotManagementService chatbotService,
         EmbeddingService embeddingService,
         AzureSearchService azureSearchService) =>
     {
@@ -269,13 +894,43 @@ app.MapPost(
                 });
             }
 
+            if (request.PublicId == Guid.Empty)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "A valid chatbot PublicId is required."
+                });
+            }
+
+            var businessIdValue = httpContext.User
+                .FindFirst("businessId")?.Value;
+
+            if (!Guid.TryParse(businessIdValue, out Guid businessId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var chatbot =
+                await chatbotService.GetActiveChatbotByPublicIdAsync(
+                    request.PublicId);
+
+            if (chatbot == null || chatbot.BusinessId != businessId)
+            {
+                return Results.NotFound(new
+                {
+                    message = "Active chatbot not found."
+                });
+            }
+
             ReadOnlyMemory<float> questionVector =
                 await embeddingService.GenerateEmbeddingAsync(
                     request.Question);
 
             List<PdfChunkDocument> matchingChunks =
                 await azureSearchService.SearchSimilarChunksAsync(
-                    questionVector);
+                    questionVector,
+                    businessId,
+                    chatbot.ChatbotId);
 
             return Results.Ok(new
             {
@@ -296,13 +951,16 @@ app.MapPost(
                 detail: ex.Message,
                 statusCode: 500);
         }
-    });
+    })
+    .RequireAuthorization();
 
 // Main chatbot endpoint.
+// This remains public for the embeddable visitor chatbot.
 app.MapPost(
     "/api/chat/ask",
     async (
         ChatRequest request,
+        ChatbotManagementService chatbotService,
         EmbeddingService embeddingService,
         AzureSearchService azureSearchService,
         ChatService chatService,
@@ -310,7 +968,6 @@ app.MapPost(
     {
         try
         {
-            // Validate the user's question.
             if (string.IsNullOrWhiteSpace(request.Question))
             {
                 return Results.BadRequest(new
@@ -319,17 +976,36 @@ app.MapPost(
                 });
             }
 
-            // Generate an embedding for the question.
+            if (request.PublicId == Guid.Empty)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "A valid chatbot PublicId is required."
+                });
+            }
+
+            var chatbot =
+                await chatbotService.GetActiveChatbotByPublicIdAsync(
+                    request.PublicId);
+
+            if (chatbot == null)
+            {
+                return Results.NotFound(new
+                {
+                    message = "Active chatbot not found."
+                });
+            }
+
             ReadOnlyMemory<float> questionVector =
                 await embeddingService.GenerateEmbeddingAsync(
                     request.Question);
 
-            // Retrieve the five most relevant PDF chunks.
             List<PdfChunkDocument> matchingChunks =
                 await azureSearchService.SearchSimilarChunksAsync(
-                    questionVector);
+                    questionVector,
+                    chatbot.BusinessId,
+                    chatbot.ChatbotId);
 
-            // Return a fallback if no relevant content is found.
             if (matchingChunks.Count == 0)
             {
                 return Results.Ok(new ChatResponse
@@ -340,19 +1016,16 @@ app.MapPost(
                 });
             }
 
-            // Combine the retrieved chunks into one context.
             string context = string.Join(
                 "\n\n",
                 matchingChunks.Select((chunk, index) =>
                     $"PDF Source {index + 1}:\n{chunk.Content}"));
 
-            // Generate an answer using GPT-4.1-mini.
             string answer =
                 await chatService.GenerateAnswerAsync(
                     request.Question,
                     context);
 
-            // Return the answer and retrieved chunk count.
             return Results.Ok(new ChatResponse
             {
                 Answer = answer,
@@ -366,13 +1039,12 @@ app.MapPost(
                 "An error occurred while processing the chat question.");
 
             return Results.Problem(
-                detail: ex.Message,
+                detail: "An error occurred while processing your question.",
                 statusCode: 500);
         }
     });
 
 // React SPA fallback.
-// Unmatched frontend routes load React's index.html.
 app.MapFallbackToFile("index.html");
 
 app.Run();

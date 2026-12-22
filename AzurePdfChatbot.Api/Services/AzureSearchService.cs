@@ -1,4 +1,3 @@
-
 using Azure;
 using Azure.Search.Documents;
 using Azure.Search.Documents.Models;
@@ -93,81 +92,109 @@ public class AzureSearchService
         return uploadedCount;
     }
 
-    // Find the most relevant PDF chunks using vector search.
-   
-// Find the most relevant PDF chunks using vector search.
-public async Task<List<PdfChunkDocument>> SearchSimilarChunksAsync(
-    ReadOnlyMemory<float> questionVector)
-{
-    // Configure vector search.
-    VectorizedQuery vectorQuery =
-        new VectorizedQuery(questionVector)
+    // Find relevant PDF chunks belonging to a specific business and chatbot.
+    public async Task<List<PdfChunkDocument>> SearchSimilarChunksAsync(
+        ReadOnlyMemory<float> questionVector,
+        Guid businessId,
+        Guid chatbotId)
+    {
+        // Convert tenant IDs to strings for Azure AI Search filtering.
+        string businessIdValue = businessId.ToString();
+        string chatbotIdValue = chatbotId.ToString();
+
+        // Apply both business and chatbot filters.
+        // Field names must match the Azure AI Search index exactly.
+        SearchOptions searchOptions = new()
         {
-            KNearestNeighborsCount = 5,
-            Fields = { "contentVector" }
+            Size = 5,
+            Filter =
+                $"BusinessId eq '{businessIdValue}' and " +
+                $"ChatbotId eq '{chatbotIdValue}'"
         };
 
-    // Configure Search options.
-    SearchOptions searchOptions = new()
-    {
-        Size = 5
-    };
+        // Configure vector search.
+        VectorizedQuery vectorQuery =
+            new VectorizedQuery(questionVector)
+            {
+                KNearestNeighborsCount = 5,
+                Fields = { "contentVector" }
+            };
 
-    searchOptions.VectorSearch = new VectorSearchOptions
-    {
-        Queries = { vectorQuery }
-    };
-
-    // Request results as SearchDocument dictionaries.
-    SearchResults<SearchDocument> response =
-        await _searchClient.SearchAsync<SearchDocument>(
-            searchText: null,
-            options: searchOptions);
-
-    // Store matching PDF chunks.
-    List<PdfChunkDocument> matchingChunks = new();
-
-    // Read the search results.
-    await foreach (SearchResult<SearchDocument> result
-        in response.GetResultsAsync())
-    {
-        SearchDocument document = result.Document;
-
-        // Read the content field explicitly.
-        string content =
-            document.TryGetValue("content", out object contentValue)
-                ? contentValue?.ToString() ?? string.Empty
-                : string.Empty;
-
-        // Read the filename field explicitly.
-        string fileName =
-            document.TryGetValue("fileName", out object fileNameValue)
-                ? fileNameValue?.ToString() ?? string.Empty
-                : string.Empty;
-
-        // Read the chunk number explicitly.
-        int chunkNumber =
-            document.TryGetValue("chunkNumber", out object chunkValue)
-                ? Convert.ToInt32(chunkValue)
-                : 0;
-
-        // Read the document ID.
-        string id =
-            document.TryGetValue("id", out object idValue)
-                ? idValue?.ToString() ?? string.Empty
-                : string.Empty;
-
-        // Convert the Search result into our C# model.
-        matchingChunks.Add(new PdfChunkDocument
+        searchOptions.VectorSearch = new VectorSearchOptions
         {
-            Id = id,
-            FileName = fileName,
-            ChunkNumber = chunkNumber,
-            Content = content
-        });
+            Queries = { vectorQuery }
+        };
+
+        // Execute tenant-filtered vector search.
+        SearchResults<SearchDocument> response =
+            await _searchClient.SearchAsync<SearchDocument>(
+                searchText: null,
+                options: searchOptions);
+
+        // Store matching PDF chunks.
+        List<PdfChunkDocument> matchingChunks = new();
+
+        // Read the search results.
+        await foreach (SearchResult<SearchDocument> result
+            in response.GetResultsAsync())
+        {
+            SearchDocument document = result.Document;
+
+            // Read the content field.
+            string content =
+                document.TryGetValue("content", out object contentValue)
+                    ? contentValue?.ToString() ?? string.Empty
+                    : string.Empty;
+
+            // Read the filename field.
+            string fileName =
+                document.TryGetValue("fileName", out object fileNameValue)
+                    ? fileNameValue?.ToString() ?? string.Empty
+                    : string.Empty;
+
+            // Read the chunk number.
+            int chunkNumber =
+                document.TryGetValue("chunkNumber", out object chunkValue)
+                    ? Convert.ToInt32(chunkValue)
+                    : 0;
+
+            // Read the chunk ID.
+            string id =
+                document.TryGetValue("id", out object idValue)
+                    ? idValue?.ToString() ?? string.Empty
+                    : string.Empty;
+
+            // Read the business ID using the exact index field name.
+            string resultBusinessId =
+                document.TryGetValue("BusinessId", out object businessValue)
+                    ? businessValue?.ToString() ?? string.Empty
+                    : string.Empty;
+
+            // Read the chatbot ID using the exact index field name.
+            string resultChatbotId =
+                document.TryGetValue("ChatbotId", out object chatbotValue)
+                    ? chatbotValue?.ToString() ?? string.Empty
+                    : string.Empty;
+
+            // Read the original document ID using the exact index field name.
+            string resultDocumentId =
+                document.TryGetValue("DocumentId", out object documentValue)
+                    ? documentValue?.ToString() ?? string.Empty
+                    : string.Empty;
+
+            // Convert the Search result into our C# model.
+            matchingChunks.Add(new PdfChunkDocument
+            {
+                Id = id,
+                FileName = fileName,
+                ChunkNumber = chunkNumber,
+                Content = content,
+                BusinessId = resultBusinessId,
+                ChatbotId = resultChatbotId,
+                DocumentId = resultDocumentId
+            });
+        }
+
+        return matchingChunks;
     }
-
-    return matchingChunks;
-}
-
 }

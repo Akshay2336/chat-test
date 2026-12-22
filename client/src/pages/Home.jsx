@@ -1,9 +1,12 @@
 
 import { useState } from "react";
+import { useParams } from "react-router-dom";
+
 import ChatInput from "../components/ChatInput";
 import ChatWindow from "../components/ChatWindow";
-import PdfUpload from "../components/PdfUpload";
 import { askQuestion } from "../services/api";
+
+// Get a readable error message from the API response.
 function getErrorMessage(error) {
   return (
     error.response?.data?.detail ||
@@ -14,13 +17,17 @@ function getErrorMessage(error) {
 }
 
 export default function Home() {
+  // Read the selected chatbot's PublicId from the URL.
+  // Example: /chat/3021f106-c78e-4b3a-bcb0-56faa95830fe
+  const { publicId } = useParams();
+
   // Store the conversation messages.
   const [messages, setMessages] = useState([]);
 
   // Track whether the chatbot is generating an answer.
   const [isLoading, setIsLoading] = useState(false);
 
-  // Send a question to the Azure .NET backend.
+  // Send a question to the selected chatbot.
   async function handleSend(question) {
     // Add the user's question to the chat.
     setMessages((current) => [
@@ -35,8 +42,8 @@ export default function Home() {
     setIsLoading(true);
 
     try {
-      // Ask the Azure PDF chatbot.
-      const response = await askQuestion(question);
+      // Send the question with the selected chatbot's PublicId.
+      const response = await askQuestion(question, publicId);
 
       // Add the chatbot's answer.
       setMessages((current) => [
@@ -66,43 +73,37 @@ export default function Home() {
     <main className="min-h-screen bg-slate-100 px-4 py-6 md:px-6 md:py-8">
       <div className="mx-auto max-w-6xl">
 
-        {/* Application heading */}
+        {/* Chatbot heading */}
         <header className="mb-6">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             PDF AI Assistant
           </h1>
 
           <p className="mt-1 text-sm text-slate-500">
-            Ask questions about the B-READY Methodology Handbook.
+            Ask questions about the documents uploaded to this chatbot.
           </p>
         </header>
 
-        <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
+        {/* Chat interface */}
+        <section className="flex h-[calc(100vh-150px)] min-h-[520px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
 
-          {/* Display the preloaded PDF information */}
-          <PdfUpload />
+          <div className="border-b border-slate-200 px-5 py-4">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Chat
+            </h2>
+          </div>
 
-          {/* Chat interface */}
-          <section className="flex h-[calc(100vh-150px)] min-h-[520px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <ChatWindow
+            messages={messages}
+            isLoading={isLoading}
+          />
 
-            <div className="border-b border-slate-200 px-5 py-4">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Chat
-              </h2>
-            </div>
+          <ChatInput
+            disabled={isLoading}
+            onSend={handleSend}
+          />
 
-            <ChatWindow
-              messages={messages}
-              isLoading={isLoading}
-            />
-
-            <ChatInput
-              disabled={isLoading}
-              onSend={handleSend}
-            />
-
-          </section>
-        </div>
+        </section>
       </div>
     </main>
   );

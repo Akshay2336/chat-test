@@ -22,9 +22,21 @@ public class PdfChunkDocument
     [SimpleField(IsFilterable = true, IsSortable = true)]
     public int ChunkNumber { get; set; }
 
+    // Business that owns this document.
+    [SimpleField(IsFilterable = true)]
+    public string BusinessId { get; set; } = string.Empty;
+
+    // Chatbot associated with this document.
+    [SimpleField(IsFilterable = true)]
+    public string ChatbotId { get; set; } = string.Empty;
+
+    // Original document ID from SQL Server.
+    [SimpleField(IsFilterable = true)]
+    public string DocumentId { get; set; } = string.Empty;
+
     // Embedding vector containing 1536 numerical values.
     [VectorSearchField(
         VectorSearchDimensions = 1536,
-        VectorSearchProfileName = "pdf-vector-profile")]
+        VectorSearchProfileName = "vector-profile-1797503088554")]
     public ReadOnlyMemory<float> ContentVector { get; set; }
 }
