@@ -55,7 +55,7 @@ builder.Services.AddAuthorization();
 // Register OpenAPI services.
 builder.Services.AddOpenApi();
 
-// Configure CORS for local development and hosted frontend.
+// Configure CORS for local development, hosted frontend, and Render.
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("ReactFrontend", policy =>
@@ -63,7 +63,8 @@ builder.Services.AddCors(options =>
         policy
             .WithOrigins(
                 "http://localhost:5173",
-                "https://library-management-system-six-wheat.vercel.app"
+                "https://library-management-system-six-wheat.vercel.app",
+                "https://chat-test-axkv.onrender.com"
             )
             .AllowAnyHeader()
             .AllowAnyMethod();
