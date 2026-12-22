@@ -12,30 +12,36 @@ public class AzureSearchService
 
     public AzureSearchService(IConfiguration configuration)
     {
+        // Read the Azure AI Search endpoint.
         string endpoint =
             configuration["AzureSearch:Endpoint"]
             ?? throw new InvalidOperationException(
                 "Azure AI Search endpoint is missing.");
 
+        // Read the existing search index name.
         string indexName =
             configuration["AzureSearch:IndexName"]
             ?? throw new InvalidOperationException(
                 "Azure AI Search index name is missing.");
 
+        // Read the Azure AI Search admin key.
         string adminKey =
             configuration["AzureSearch:AdminKey"]
             ?? throw new InvalidOperationException(
                 "Azure AI Search admin key is missing.");
 
+        // Create credentials for Azure AI Search.
         AzureKeyCredential credential =
             new AzureKeyCredential(adminKey);
 
+        // Initialize the SearchClient.
         _searchClient = new SearchClient(
             new Uri(endpoint),
             indexName,
             credential);
     }
 
+    // Get the total number of indexed records.
     public async Task<long> GetDocumentCountAsync()
     {
         var response =
@@ -44,6 +50,7 @@ public class AzureSearchService
         return response.Value;
     }
 
+    // Upload PDF chunks into Azure AI Search in batches.
     public async Task<int> UploadDocumentsAsync(
         List<PdfChunkDocument> documents)
     {
@@ -105,7 +112,6 @@ public class AzureSearchService
                 $"DocumentId eq '{documentId}'"
         };
 
-        // Retrieve matching chunks from Azure AI Search.
         SearchResults<SearchDocument> searchResponse =
             await _searchClient.SearchAsync<SearchDocument>(
                 searchText: "*",
@@ -141,16 +147,15 @@ public class AzureSearchService
                 .Take(batchSize)
                 .ToList();
 
-            // Create a SearchDocument for each index key.
             List<SearchDocument> documentsToDelete =
                 batchKeys.Select(key => new SearchDocument
                 {
                     ["id"] = key
                 }).ToList();
 
-            // Delete using the actual Search index key field.
             IndexDocumentsBatch<SearchDocument> deleteBatch =
-                IndexDocumentsBatch.Delete(documentsToDelete);
+                IndexDocumentsBatch<SearchDocument>.Delete(
+                    documentsToDelete);
 
             var response =
                 await _searchClient.IndexDocumentsAsync(deleteBatch);
@@ -173,6 +178,83 @@ public class AzureSearchService
         return deletedCount;
     }
 
+    // Delete EVERY indexed record, regardless of its BusinessId,
+    // ChatbotId, or DocumentId values.
+    // This also removes older manually indexed PDF chunks.
+    // The index itself and its schema are preserved.
+    public async Task<int> DeleteAllIndexedDocumentsAsync()
+    {
+        const int batchSize = 100;
+        int totalDeleted = 0;
+
+        while (true)
+        {
+            // Retrieve a batch of indexed records.
+            SearchOptions searchOptions = new()
+            {
+                Size = batchSize
+            };
+
+            SearchResults<SearchDocument> searchResponse =
+                await _searchClient.SearchAsync<SearchDocument>(
+                    searchText: "*",
+                    options: searchOptions);
+
+            List<string> documentKeys = new();
+
+            // Collect the actual index key from each record.
+            await foreach (SearchResult<SearchDocument> result
+                in searchResponse.GetResultsAsync())
+            {
+                if (result.Document.TryGetValue(
+                        "id", out object idValue) &&
+                    idValue != null)
+                {
+                    documentKeys.Add(idValue.ToString()!);
+                }
+            }
+
+            // Stop when no indexed records remain.
+            if (documentKeys.Count == 0)
+            {
+                break;
+            }
+
+            // Prepare the records for deletion.
+            List<SearchDocument> documentsToDelete =
+                documentKeys.Select(key => new SearchDocument
+                {
+                    ["id"] = key
+                }).ToList();
+
+            // Delete this batch using the actual index key.
+            IndexDocumentsBatch<SearchDocument> deleteBatch =
+                IndexDocumentsBatch<SearchDocument>.Delete(
+                    documentsToDelete);
+
+            var response =
+                await _searchClient.IndexDocumentsAsync(deleteBatch);
+
+            // Check whether Azure Search rejected any deletions.
+            var failedDocuments =
+                response.Value.Results
+                    .Where(result => !result.Succeeded)
+                    .ToList();
+
+            if (failedDocuments.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to delete {failedDocuments.Count} records. " +
+                    $"First error: {failedDocuments[0].ErrorMessage}");
+            }
+
+            totalDeleted += documentKeys.Count;
+        }
+
+        return totalDeleted;
+    }
+
+    // Search for the most relevant PDF chunks using vector similarity.
     public async Task<List<PdfChunkDocument>> SearchSimilarChunksAsync(
         ReadOnlyMemory<float> questionVector,
         Guid businessId,
