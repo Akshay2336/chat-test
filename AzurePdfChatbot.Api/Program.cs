@@ -65,7 +65,8 @@ builder.Services.AddCors(options =>
                 "http://localhost:5173",
                 "https://library-management-system-six-wheat.vercel.app",
                 "https://library-management-system-a8k5yxv8o-akshay2336s-projects.vercel.app",
-                "https://chat-test-axkv.onrender.com"
+                "https://chat-test-axkv.onrender.com",
+                "https://library-management-system-icghdnoc0-akshay2336s-projects.vercel.app"
             )
             .AllowAnyHeader()
             .AllowAnyMethod();
