@@ -3,17 +3,16 @@ import axios from "axios";
 
 // Connect to the ASP.NET Core Web API.
 const api = axios.create({
-  // Use the same domain in production.
-  // Use the local .NET API during development.
+  // Use Render API in production.
+  // Use local .NET API during development.
   baseURL: import.meta.env.PROD
-    ? ""
+    ? "https://chat-test-axkv.onrender.com"
     : "http://localhost:5193",
 
   timeout: 300000,
 });
 
 // Get the default chatbot PublicId from environment variables.
-// This keeps the original /chat page working.
 const chatbotPublicId = import.meta.env.VITE_CHATBOT_PUBLIC_ID;
 
 // Automatically attach the saved JWT to protected API requests.
@@ -37,14 +36,8 @@ export async function registerBusiness(data) {
 export async function loginUser(data) {
   const response = await api.post("/api/auth/login", data);
 
-  // Save the JWT for authenticated API requests.
   sessionStorage.setItem("authToken", response.data.token);
-
-  // Save the logged-in user's information.
-  sessionStorage.setItem(
-    "authUser",
-    JSON.stringify(response.data)
-  );
+  sessionStorage.setItem("authUser", JSON.stringify(response.data));
 
   return response.data;
 }
@@ -72,23 +65,18 @@ export async function getChatbotDocuments(chatbotId) {
   const response = await api.get(
     `/api/chatbots/${chatbotId}/documents`
   );
-
   return response.data;
 }
 
 // Upload a PDF document for a specific chatbot.
 export async function uploadChatbotDocument(chatbotId, file) {
-  // FormData sends the PDF as multipart/form-data.
   const formData = new FormData();
-
-  // The backend expects the uploaded file under the name "file".
   formData.append("file", file);
 
   const response = await api.post(
     `/api/chatbots/${chatbotId}/documents`,
     formData
   );
-
   return response.data;
 }
 
@@ -97,7 +85,6 @@ export async function processChatbotDocument(chatbotId, documentId) {
   const response = await api.post(
     `/api/chatbots/${chatbotId}/documents/${documentId}/process`
   );
-
   return response.data;
 }
 
@@ -116,8 +103,6 @@ export async function uploadPdf() {
 
 // Send a question to a selected chatbot using its PublicId.
 export async function askQuestion(question, publicId) {
-  // Use the selected chatbot's PublicId.
-  // If no PublicId is supplied, use the original default chatbot.
   const selectedPublicId = publicId || chatbotPublicId;
 
   if (!selectedPublicId) {
