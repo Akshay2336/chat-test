@@ -64,6 +64,7 @@ builder.Services.AddCors(options =>
             .WithOrigins(
                 "http://localhost:5173",
                 "https://library-management-system-six-wheat.vercel.app",
+                "https://library-management-system-a8k5yxv8o-akshay2336s-projects.vercel.app",
                 "https://chat-test-axkv.onrender.com"
             )
             .AllowAnyHeader()
@@ -589,7 +590,6 @@ app.MapDelete(
     {
         try
         {
-            // Get the business ID from the authenticated user's JWT.
             var businessIdValue = httpContext.User
                 .FindFirst("businessId")?.Value;
 
@@ -607,7 +607,6 @@ app.MapDelete(
                 });
             }
 
-            // Delete the PDF from Search, Blob Storage, and SQL.
             bool deleted = await documentService.DeleteDocumentAsync(
                 businessId,
                 chatbotId,
@@ -935,6 +934,49 @@ app.MapGet(
                 statusCode: 500);
         }
     });
+
+// Delete ALL records from the Azure AI Search index.
+// This endpoint requires an authenticated JWT.
+// It is intended for the one-time cleanup operation.
+app.MapDelete(
+    "/api/admin/search/clear-all",
+    async (
+        AzureSearchService azureSearchService,
+        ILogger<Program> logger) =>
+    {
+        try
+        {
+            int deletedCount =
+                await azureSearchService.DeleteAllIndexedDocumentsAsync();
+
+            long remainingCount =
+                await azureSearchService.GetDocumentCountAsync();
+
+            logger.LogWarning(
+                "Azure AI Search cleanup completed. Deleted: {DeletedCount}, Remaining: {RemainingCount}",
+                deletedCount,
+                remainingCount);
+
+            return Results.Ok(new
+            {
+                status = "Success",
+                message = "Azure AI Search cleanup completed.",
+                deletedCount,
+                remainingCount
+            });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "Azure AI Search bulk cleanup failed.");
+
+            return Results.Problem(
+                detail: "An error occurred during Search cleanup.",
+                statusCode: 500);
+        }
+    })
+    .RequireAuthorization();
 
 // Manual PDF indexing endpoint.
 // Do not run this endpoint again.
