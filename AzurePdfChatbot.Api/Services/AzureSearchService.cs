@@ -1,4 +1,5 @@
 
+
 using Azure;
 using Azure.Search.Documents;
 using Azure.Search.Documents.Models;
@@ -147,18 +148,10 @@ public class AzureSearchService
                 .Take(batchSize)
                 .ToList();
 
-            List<SearchDocument> documentsToDelete =
-                batchKeys.Select(key => new SearchDocument
-                {
-                    ["id"] = key
-                }).ToList();
-
-            IndexDocumentsBatch<SearchDocument> deleteBatch =
-                IndexDocumentsBatch<SearchDocument>.Delete(
-                    documentsToDelete);
-
-            var response =
-                await _searchClient.IndexDocumentsAsync(deleteBatch);
+            // Delete records using the actual index key field.
+            var response = await _searchClient.DeleteDocumentsAsync(
+                "id",
+                batchKeys);
 
             var failedDocuments =
                 response.Value.Results
@@ -180,7 +173,6 @@ public class AzureSearchService
 
     // Delete EVERY indexed record, regardless of its BusinessId,
     // ChatbotId, or DocumentId values.
-    // This also removes older manually indexed PDF chunks.
     // The index itself and its schema are preserved.
     public async Task<int> DeleteAllIndexedDocumentsAsync()
     {
@@ -220,20 +212,10 @@ public class AzureSearchService
                 break;
             }
 
-            // Prepare the records for deletion.
-            List<SearchDocument> documentsToDelete =
-                documentKeys.Select(key => new SearchDocument
-                {
-                    ["id"] = key
-                }).ToList();
-
             // Delete this batch using the actual index key.
-            IndexDocumentsBatch<SearchDocument> deleteBatch =
-                IndexDocumentsBatch<SearchDocument>.Delete(
-                    documentsToDelete);
-
-            var response =
-                await _searchClient.IndexDocumentsAsync(deleteBatch);
+            var response = await _searchClient.DeleteDocumentsAsync(
+                "id",
+                documentKeys);
 
             // Check whether Azure Search rejected any deletions.
             var failedDocuments =
