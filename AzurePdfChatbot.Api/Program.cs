@@ -55,13 +55,16 @@ builder.Services.AddAuthorization();
 // Register OpenAPI services.
 builder.Services.AddOpenApi();
 
-// Configure CORS for local React development.
+// Configure CORS for local development and hosted frontend.
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("ReactFrontend", policy =>
     {
         policy
-            .WithOrigins("http://localhost:5173")
+            .WithOrigins(
+                "http://localhost:5173",
+                "https://library-management-system-six-wheat.vercel.app"
+            )
             .AllowAnyHeader()
             .AllowAnyMethod();
     });
@@ -99,10 +102,15 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
+// Apply CORS before authentication and authorization.
 app.UseCors("ReactFrontend");
+
 app.UseAuthentication();
 app.UseAuthorization();
-app.UseHttpsRedirection();
+
+// Render provides HTTPS externally and forwards requests to the container
+// over HTTP. Do not force HTTPS redirection inside this container.
+
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
@@ -116,7 +124,7 @@ app.MapGet("/api", () =>
     });
 });
 
-// Health check endpoint.
+// Health check endpoint for Render.
 app.MapGet("/health", () =>
 {
     return Results.Ok(new
