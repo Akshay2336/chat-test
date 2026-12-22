@@ -9,13 +9,16 @@ public class DocumentManagementService
 {
     private readonly ApplicationDbContext _context;
     private readonly BlobStorageService _blobStorageService;
+    private readonly AzureSearchService _azureSearchService;
 
     public DocumentManagementService(
         ApplicationDbContext context,
-        BlobStorageService blobStorageService)
+        BlobStorageService blobStorageService,
+        AzureSearchService azureSearchService)
     {
         _context = context;
         _blobStorageService = blobStorageService;
+        _azureSearchService = azureSearchService;
     }
 
     // Upload a PDF and associate it with a chatbot.
@@ -26,8 +29,6 @@ public class DocumentManagementService
         Guid chatbotId,
         CancellationToken cancellationToken = default)
     {
-        // Verify that the chatbot belongs to this business
-        // and is currently active.
         var chatbot = await _context.Chatbots
             .FirstOrDefaultAsync(
                 chatbot =>
@@ -36,13 +37,11 @@ public class DocumentManagementService
                     chatbot.IsActive,
                 cancellationToken);
 
-        // Do not upload documents for an invalid or inactive chatbot.
         if (chatbot == null)
         {
             return null;
         }
 
-        // Upload the PDF to the business/chatbot-specific Blob path.
         string blobName = await _blobStorageService.UploadPdfAsync(
             fileStream,
             fileName,
@@ -50,7 +49,6 @@ public class DocumentManagementService
             chatbotId,
             cancellationToken);
 
-        // Create the document metadata record.
         var document = new Document
         {
             DocumentId = Guid.NewGuid(),
@@ -63,12 +61,9 @@ public class DocumentManagementService
             UploadedAt = DateTime.UtcNow
         };
 
-        // Save document metadata in Azure SQL Database.
         _context.Documents.Add(document);
-
         await _context.SaveChangesAsync(cancellationToken);
 
-        // Return the upload result to the API caller.
         return new DocumentUploadResponse
         {
             DocumentId = document.DocumentId,
@@ -79,7 +74,6 @@ public class DocumentManagementService
         };
     }
 
-    // Update the processing status of a specific document.
     public async Task<bool> UpdateProcessingStatusAsync(
         Guid businessId,
         Guid chatbotId,
@@ -87,7 +81,6 @@ public class DocumentManagementService
         string processingStatus,
         CancellationToken cancellationToken = default)
     {
-        // Only allow statuses supported by the SQL CHECK constraint.
         string[] allowedStatuses =
         {
             "Pending",
@@ -103,7 +96,6 @@ public class DocumentManagementService
                 nameof(processingStatus));
         }
 
-        // Find the document using all three identifiers.
         var document = await _context.Documents
             .FirstOrDefaultAsync(
                 item =>
@@ -112,49 +104,36 @@ public class DocumentManagementService
                     item.DocumentId == documentId,
                 cancellationToken);
 
-        // Return false if the document does not exist
-        // under the supplied business and chatbot.
         if (document == null)
         {
             return false;
         }
 
-        // Update the processing status.
         document.ProcessingStatus = processingStatus;
-
-        // Save the status change in SQL Server.
         await _context.SaveChangesAsync(cancellationToken);
-
         return true;
     }
-    
 
-    // Retrieve a document using its business, chatbot, and document IDs.
-// This ensures that processing only accesses the correct business's document.
-public async Task<Document?> GetDocumentForProcessingAsync(
-    Guid businessId,
-    Guid chatbotId,
-    Guid documentId,
-    CancellationToken cancellationToken = default)
-{
-    // Find the exact document belonging to this business and chatbot.
-    return await _context.Documents
-        .FirstOrDefaultAsync(
-            document =>
-                document.BusinessId == businessId &&
-                document.ChatbotId == chatbotId &&
-                document.DocumentId == documentId,
-            cancellationToken);
-}
+    public async Task<Document?> GetDocumentForProcessingAsync(
+        Guid businessId,
+        Guid chatbotId,
+        Guid documentId,
+        CancellationToken cancellationToken = default)
+    {
+        return await _context.Documents
+            .FirstOrDefaultAsync(
+                document =>
+                    document.BusinessId == businessId &&
+                    document.ChatbotId == chatbotId &&
+                    document.DocumentId == documentId,
+                cancellationToken);
+    }
 
-    // Get all documents belonging to a specific business and chatbot.
     public async Task<List<DocumentListResponse>> GetDocumentsAsync(
         Guid businessId,
         Guid chatbotId,
         CancellationToken cancellationToken = default)
     {
-        // Retrieve documents matching both business and chatbot IDs.
-        // This prevents cross-business document access.
         return await _context.Documents
             .Where(document =>
                 document.BusinessId == businessId &&
@@ -170,5 +149,54 @@ public async Task<Document?> GetDocumentForProcessingAsync(
                 UploadedAt = document.UploadedAt
             })
             .ToListAsync(cancellationToken);
+    }
+
+    // Delete one uploaded PDF and its indexed content.
+    public async Task<bool> DeleteDocumentAsync(
+        Guid businessId,
+        Guid chatbotId,
+        Guid documentId,
+        CancellationToken cancellationToken = default)
+    {
+        // Find the document only within the authenticated business
+        // and the specified chatbot.
+        var document = await _context.Documents
+            .FirstOrDefaultAsync(
+                item =>
+                    item.BusinessId == businessId &&
+                    item.ChatbotId == chatbotId &&
+                    item.DocumentId == documentId,
+                cancellationToken);
+
+        if (document == null)
+        {
+            return false;
+        }
+
+        // Do not delete a document while it is being indexed.
+        if (document.ProcessingStatus == "Processing")
+        {
+            throw new InvalidOperationException(
+                "This PDF is currently being processed. Try again later.");
+        }
+
+        // First delete the indexed chunks.
+        // The three identifiers prevent deleting another PDF's chunks.
+        await _azureSearchService.DeleteDocumentChunksAsync(
+            businessId,
+            chatbotId,
+            documentId);
+
+        // Next delete the original PDF from Blob Storage.
+        await _blobStorageService.DeleteBlobAsync(
+            document.BlobName,
+            cancellationToken);
+
+        // Finally delete the SQL document record.
+        _context.Documents.Remove(document);
+
+        await _context.SaveChangesAsync(cancellationToken);
+
+        return true;
     }
 }

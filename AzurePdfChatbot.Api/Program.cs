@@ -576,6 +576,85 @@ app.MapGet(
     })
     .RequireAuthorization();
 
+// Delete one uploaded PDF and its indexed content.
+app.MapDelete(
+    "/api/chatbots/{chatbotId:guid}/documents/{documentId:guid}",
+    async (
+        Guid chatbotId,
+        Guid documentId,
+        HttpContext httpContext,
+        DocumentManagementService documentService,
+        ILogger<Program> logger,
+        CancellationToken cancellationToken) =>
+    {
+        try
+        {
+            // Get the business ID from the authenticated user's JWT.
+            var businessIdValue = httpContext.User
+                .FindFirst("businessId")?.Value;
+
+            if (!Guid.TryParse(businessIdValue, out Guid businessId))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (chatbotId == Guid.Empty ||
+                documentId == Guid.Empty)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Valid chatbot and document IDs are required."
+                });
+            }
+
+            // Delete the PDF from Search, Blob Storage, and SQL.
+            bool deleted = await documentService.DeleteDocumentAsync(
+                businessId,
+                chatbotId,
+                documentId,
+                cancellationToken);
+
+            if (!deleted)
+            {
+                return Results.NotFound(new
+                {
+                    message = "Document not found for this chatbot."
+                });
+            }
+
+            return Results.Ok(new
+            {
+                status = "Success",
+                message = "PDF and its indexed content deleted successfully.",
+                chatbotId,
+                documentId
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            logger.LogWarning(
+                ex,
+                "PDF deletion request was rejected.");
+
+            return Results.Conflict(new
+            {
+                message = ex.Message
+            });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "PDF deletion failed for document {DocumentId}.",
+                documentId);
+
+            return Results.Problem(
+                detail: "An error occurred while deleting the PDF.",
+                statusCode: 500);
+        }
+    })
+    .RequireAuthorization();
+
 // Process an uploaded PDF and index its content in Azure AI Search.
 app.MapPost(
     "/api/chatbots/{chatbotId:guid}/documents/{documentId:guid}/process",

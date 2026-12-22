@@ -10,7 +10,6 @@ public class BlobStorageService
     private readonly string _containerName;
     private readonly string _fileName;
 
-    // Read Blob Storage configuration and create the Azure client.
     public BlobStorageService(IConfiguration configuration)
     {
         string connectionString =
@@ -28,11 +27,9 @@ public class BlobStorageService
             ?? throw new InvalidOperationException(
                 "PDF file name is missing.");
 
-        // Create a client to communicate with Azure Blob Storage.
         _blobServiceClient = new BlobServiceClient(connectionString);
     }
 
-    // Download the configured PDF from the existing Blob container.
     public async Task<Stream> DownloadPdfAsync(
         CancellationToken cancellationToken = default)
     {
@@ -48,12 +45,10 @@ public class BlobStorageService
         return response.Value.Content.ToStream();
     }
 
-    // Download a specific uploaded PDF using its SQL BlobName.
     public async Task<Stream> DownloadBlobAsync(
         string blobName,
         CancellationToken cancellationToken = default)
     {
-        // Validate the Blob name.
         if (string.IsNullOrWhiteSpace(blobName))
         {
             throw new ArgumentException(
@@ -61,23 +56,18 @@ public class BlobStorageService
                 nameof(blobName));
         }
 
-        // Get the existing Blob container.
         BlobContainerClient containerClient =
             _blobServiceClient.GetBlobContainerClient(_containerName);
 
-        // Get the exact uploaded PDF using its Blob name.
         BlobClient blobClient =
             containerClient.GetBlobClient(blobName);
 
-        // Download the PDF as a stream.
         var response = await blobClient.DownloadStreamingAsync(
             cancellationToken: cancellationToken);
 
-        // Return the downloaded content stream.
         return response.Value.Content;
     }
 
-    // Upload a PDF file for a specific business and chatbot.
     public async Task<string> UploadPdfAsync(
         Stream fileStream,
         string originalFileName,
@@ -114,5 +104,31 @@ public class BlobStorageService
             cancellationToken);
 
         return blobName;
+    }
+
+    // Delete one uploaded PDF using its exact Blob Storage name.
+    public async Task<bool> DeleteBlobAsync(
+        string blobName,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(blobName))
+        {
+            throw new ArgumentException(
+                "Blob name cannot be empty.",
+                nameof(blobName));
+        }
+
+        BlobContainerClient containerClient =
+            _blobServiceClient.GetBlobContainerClient(_containerName);
+
+        BlobClient blobClient =
+            containerClient.GetBlobClient(blobName);
+
+        // Include snapshots so they do not prevent blob deletion.
+        var response = await blobClient.DeleteIfExistsAsync(
+            DeleteSnapshotsOption.IncludeSnapshots,
+            cancellationToken: cancellationToken);
+
+        return response.Value;
     }
 }
