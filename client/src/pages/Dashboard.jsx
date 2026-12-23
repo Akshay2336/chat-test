@@ -18,6 +18,7 @@ import {
   MessageCircle,
   Trash2,
   Globe,
+  Copy,
 } from "lucide-react";
 
 import {
@@ -44,6 +45,7 @@ export default function Dashboard() {
 
   // Tracks which chatbot is currently being deleted.
   const [deletingChatbotId, setDeletingChatbotId] = useState(null);
+  const [copiedChatbotId, setCopiedChatbotId] = useState(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activePage, setActivePage] = useState("Overview");
@@ -530,6 +532,25 @@ export default function Dashboard() {
       );
     } finally {
       setProcessingDocumentId(null);
+    }
+  }
+
+  // Copy the installation code for a chatbot to the customer's clipboard.
+  async function handleCopyEmbedCode(chatbot) {
+    if (!chatbot.publicId) {
+      setChatbotError("The chatbot Public ID is missing. Refresh the chatbot list and try again.");
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(buildEmbedCode(chatbot.publicId));
+      setCopiedChatbotId(chatbot.chatbotId);
+      setChatbotError("");
+    } catch (err) {
+      console.error("Unable to copy embed code:", err);
+      setChatbotError(
+        "Unable to copy the embed code. Please copy it manually from the code box."
+      );
     }
   }
 
@@ -1031,6 +1052,33 @@ export default function Dashboard() {
                           </p>
                         </div>
 
+                        {/* Installation code customers add to their website. */}
+                        <div className="mt-5">
+                          <p className="text-sm font-semibold text-slate-800 mb-2">
+                            Website Embed Code
+                          </p>
+
+                          <p className="text-xs text-slate-500 mb-2">
+                            Copy this code and add it to your website before the closing body tag.
+                          </p>
+
+                          <pre className="whitespace-pre-wrap break-all rounded-lg bg-slate-900 text-green-300 p-3 text-xs overflow-x-auto">
+                            {buildEmbedCode(chatbot.publicId)}
+                          </pre>
+
+                          <button
+                            type="button"
+                            onClick={() => handleCopyEmbedCode(chatbot)}
+                            disabled={!chatbot.publicId || deletingChatbotId !== null}
+                            className="mt-3 w-full inline-flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                          >
+                            <Copy size={16} />
+                            {copiedChatbotId === chatbot.chatbotId
+                              ? "Copied!"
+                              : "Copy Embed Code"}
+                          </button>
+                        </div>
+
                         <button
                           onClick={() => {
                             setSelectedChatbotId(chatbot.chatbotId);
@@ -1413,6 +1461,15 @@ export default function Dashboard() {
       </main>
     </div>
   );
+}
+
+// Builds the script customers use to install their chatbot.
+function buildEmbedCode(publicId) {
+  // Use the current SaaS website's origin so local and production
+  // deployments automatically generate the correct widget URL.
+  const scriptUrl = `${window.location.origin}/chatbot.js`;
+
+  return `<script src="${scriptUrl}" data-chatbot-id="${publicId}" async></script>`;
 }
 
 // Reusable dashboard summary card.
