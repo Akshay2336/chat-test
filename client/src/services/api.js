@@ -60,6 +60,15 @@ export async function createChatbot(data) {
   return response.data;
 }
 
+// Permanently delete a chatbot and its associated resources.
+export async function deleteChatbot(chatbotId) {
+  const response = await api.delete(
+    `/api/chatbots/${chatbotId}`
+  );
+
+  return response.data;
+}
+
 // Get all PDF documents belonging to a specific chatbot.
 export async function getChatbotDocuments(chatbotId) {
   const response = await api.get(
@@ -85,6 +94,15 @@ export async function processChatbotDocument(chatbotId, documentId) {
   const response = await api.post(
     `/api/chatbots/${chatbotId}/documents/${documentId}/process`
   );
+  return response.data;
+}
+
+// Delete a PDF and its indexed content for a specific chatbot.
+export async function deleteChatbotDocument(chatbotId, documentId) {
+  const response = await api.delete(
+    `/api/chatbots/${chatbotId}/documents/${documentId}`
+  );
+
   return response.data;
 }
 

@@ -1,4 +1,3 @@
-
 using AzurePdfChatbot.Api.Data;
 using AzurePdfChatbot.Api.Models;
 using Microsoft.EntityFrameworkCore;

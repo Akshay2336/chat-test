@@ -1,4 +1,3 @@
-
 using AzurePdfChatbot.Api.Data;
 using AzurePdfChatbot.Api.Models;
 using Microsoft.EntityFrameworkCore;
@@ -8,10 +7,14 @@ namespace AzurePdfChatbot.Api.Services;
 public class ChatbotManagementService
 {
     private readonly ApplicationDbContext _context;
+    private readonly DocumentManagementService _documentService;
 
-    public ChatbotManagementService(ApplicationDbContext context)
+    public ChatbotManagementService(
+        ApplicationDbContext context,
+        DocumentManagementService documentService)
     {
         _context = context;
+        _documentService = documentService;
     }
 
     // Creates a chatbot for the authenticated business owner.
@@ -20,39 +23,22 @@ public class ChatbotManagementService
         Guid businessId,
         Guid userId)
     {
-        // Create a new chatbot record.
         var chatbot = new Chatbot
         {
             ChatbotId = Guid.NewGuid(),
-
-            // Associate the chatbot with the authenticated business.
             BusinessId = businessId,
-
-            // Record the user who created the chatbot.
             CreatedByUserId = userId,
-
-            // Set the chatbot display name.
             ChatbotName = request.ChatbotName.Trim(),
-
-            // Generate a unique public identifier.
             PublicId = Guid.NewGuid(),
-
-            // Set optional chatbot configuration.
             WelcomeMessage = request.WelcomeMessage,
             SystemPrompt = request.SystemPrompt,
-
-            // Set creation date and active status.
             CreatedAt = DateTime.UtcNow,
             IsActive = true
         };
 
-        // Add the chatbot to the database context.
         _context.Chatbots.Add(chatbot);
-
-        // Save the chatbot to Azure SQL Database.
         await _context.SaveChangesAsync();
 
-        // Return the newly created chatbot information.
         return new CreateChatbotResponse
         {
             ChatbotId = chatbot.ChatbotId,
@@ -71,8 +57,7 @@ public class ChatbotManagementService
     public async Task<List<ChatbotListResponse>> GetChatbotsAsync(
         Guid businessId)
     {
-        // Retrieve only chatbots owned by this business.
-        var chatbots = await _context.Chatbots
+        return await _context.Chatbots
             .Where(chatbot => chatbot.BusinessId == businessId)
             .OrderByDescending(chatbot => chatbot.CreatedAt)
             .Select(chatbot => new ChatbotListResponse
@@ -85,8 +70,6 @@ public class ChatbotManagementService
                 IsActive = chatbot.IsActive
             })
             .ToListAsync();
-
-        return chatbots;
     }
 
     // Gets one chatbot belonging to the authenticated business.
@@ -94,8 +77,7 @@ public class ChatbotManagementService
         Guid chatbotId,
         Guid businessId)
     {
-        // Find the chatbot using both its ID and business ID.
-        var chatbot = await _context.Chatbots
+        return await _context.Chatbots
             .Where(chatbot =>
                 chatbot.ChatbotId == chatbotId &&
                 chatbot.BusinessId == businessId)
@@ -110,10 +92,6 @@ public class ChatbotManagementService
                 IsActive = chatbot.IsActive
             })
             .FirstOrDefaultAsync();
-
-        // Return null if the chatbot does not exist
-        // or does not belong to this business.
-        return chatbot;
     }
 
     // Updates a chatbot belonging to the authenticated business.
@@ -122,28 +100,22 @@ public class ChatbotManagementService
         Guid businessId,
         UpdateChatbotRequest request)
     {
-        // Find the chatbot using both its ID and business ID.
         var chatbot = await _context.Chatbots
             .FirstOrDefaultAsync(chatbot =>
                 chatbot.ChatbotId == chatbotId &&
                 chatbot.BusinessId == businessId);
 
-        // Return null if the chatbot does not exist
-        // or does not belong to this business.
         if (chatbot == null)
         {
             return null;
         }
 
-        // Update the chatbot configuration.
         chatbot.ChatbotName = request.ChatbotName.Trim();
         chatbot.WelcomeMessage = request.WelcomeMessage;
         chatbot.SystemPrompt = request.SystemPrompt;
 
-        // Save the updated chatbot to Azure SQL Database.
         await _context.SaveChangesAsync();
 
-        // Return the updated chatbot information.
         return new ChatbotDetailsResponse
         {
             ChatbotId = chatbot.ChatbotId,
@@ -161,38 +133,158 @@ public class ChatbotManagementService
         Guid chatbotId,
         Guid businessId)
     {
-        // Find the chatbot using both its ID and business ID.
         var chatbot = await _context.Chatbots
             .FirstOrDefaultAsync(chatbot =>
                 chatbot.ChatbotId == chatbotId &&
                 chatbot.BusinessId == businessId);
 
-        // Return false if the chatbot does not exist
-        // or does not belong to this business.
         if (chatbot == null)
         {
             return false;
         }
 
-        // Mark the chatbot as inactive.
         chatbot.IsActive = false;
-
-        // Save the change to Azure SQL Database.
         await _context.SaveChangesAsync();
 
         return true;
     }
 
+    // Permanently deletes a chatbot and its associated resources.
+    public async Task<bool> DeleteChatbotAsync(
+        Guid chatbotId,
+        Guid businessId,
+        CancellationToken cancellationToken = default)
+    {
+        // Find the chatbot using both IDs to enforce ownership.
+        var chatbot = await _context.Chatbots
+            .FirstOrDefaultAsync(
+                item =>
+                    item.ChatbotId == chatbotId &&
+                    item.BusinessId == businessId,
+                cancellationToken);
+
+        if (chatbot == null)
+        {
+            return false;
+        }
+
+        // Load all documents belonging to this chatbot.
+        var documents = await _context.Documents
+            .Where(document =>
+                document.BusinessId == businessId &&
+                document.ChatbotId == chatbotId)
+            .ToListAsync(cancellationToken);
+
+        // Check every document before deleting anything.
+        // This prevents partial deletion when a PDF is processing.
+        if (documents.Any(document =>
+            document.ProcessingStatus == "Processing"))
+        {
+            throw new InvalidOperationException(
+                "This chatbot has a PDF currently being processed. " +
+                "Wait until processing finishes before deleting the chatbot.");
+        }
+
+        // Delete each PDF using the existing document deletion service.
+        // This removes its Azure AI Search chunks, Blob file and SQL record.
+        foreach (var document in documents)
+        {
+            await _documentService.DeleteDocumentAsync(
+                businessId,
+                chatbotId,
+                document.DocumentId,
+                cancellationToken);
+        }
+
+        // Remove domain records associated with this chatbot.
+        var domains = await _context.ChatbotDomains
+            .Where(domain =>
+                domain.BusinessId == businessId &&
+                domain.ChatbotId == chatbotId)
+            .ToListAsync(cancellationToken);
+
+        _context.ChatbotDomains.RemoveRange(domains);
+
+        // Remove usage records associated with this chatbot.
+        var usageRecords = await _context.ChatbotUsage
+            .Where(usage =>
+                usage.BusinessId == businessId &&
+                usage.ChatbotId == chatbotId)
+            .ToListAsync(cancellationToken);
+
+        _context.ChatbotUsage.RemoveRange(usageRecords);
+
+        // Finally remove the chatbot itself.
+        _context.Chatbots.Remove(chatbot);
+
+        await _context.SaveChangesAsync(cancellationToken);
+
+        return true;
+    }
+
     // Finds an active chatbot using its public identifier.
-    // Used by visitors accessing the embedded chatbot.
     public async Task<Chatbot?> GetActiveChatbotByPublicIdAsync(
         Guid publicId)
     {
-        // Find the chatbot using its public ID.
-        // Only active chatbots can receive visitor questions.
         return await _context.Chatbots
             .FirstOrDefaultAsync(chatbot =>
                 chatbot.PublicId == publicId &&
                 chatbot.IsActive);
     }
+
+    // Checks whether a website domain is registered and active for a chatbot.
+public async Task<bool> IsDomainAllowedAsync(
+    Guid businessId,
+    Guid chatbotId,
+    string origin)
+{
+    // Validate the website Origin header.
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var originUri))
+    {
+        return false;
+    }
+
+    if (originUri.Scheme != Uri.UriSchemeHttp &&
+        originUri.Scheme != Uri.UriSchemeHttps)
+    {
+        return false;
+    }
+
+    // Normalize the requesting website hostname.
+    string requestDomain = originUri.Host
+        .TrimEnd('.')
+        .ToLowerInvariant();
+
+    // Retrieve active domains registered for this chatbot.
+    var registeredDomains = await _context.ChatbotDomains
+        .Where(domain =>
+            domain.BusinessId == businessId &&
+            domain.ChatbotId == chatbotId &&
+            domain.IsActive)
+        .Select(domain => domain.Domain)
+        .ToListAsync();
+
+    // Compare normalized hostnames.
+    return registeredDomains.Any(domain =>
+    {
+        string value = domain.Trim();
+
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var domainUri))
+        {
+            if (!Uri.TryCreate(
+                "https://" + value,
+                UriKind.Absolute,
+                out domainUri))
+            {
+                return false;
+            }
+        }
+
+        return string.Equals(
+            domainUri.Host.TrimEnd('.'),
+            requestDomain,
+            StringComparison.OrdinalIgnoreCase);
+    });
+}
+
 }

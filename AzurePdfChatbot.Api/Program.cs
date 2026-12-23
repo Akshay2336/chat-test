@@ -1,4 +1,3 @@
-
 using AzurePdfChatbot.Api.Data;
 using AzurePdfChatbot.Api.Models;
 using AzurePdfChatbot.Api.Services;
@@ -52,22 +51,21 @@ builder.Services
 // Enable authorization policies.
 builder.Services.AddAuthorization();
 
-// Register OpenAPI services.
-builder.Services.AddOpenApi();
-
-// Configure CORS for local development, hosted frontend, and Render.
+// Configure CORS for the embeddable chatbot.
+//
+// Customer websites can have different domains, so the browser must
+// be allowed to send requests to this API from different origins.
+//
+// The /api/chat/ask endpoint separately validates whether the
+// requesting website is registered for the requested chatbot.
+//
+// Do not enable AllowCredentials when allowing any origin.
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("ReactFrontend", policy =>
     {
         policy
-            .WithOrigins(
-                "http://localhost:5173",
-                "https://library-management-system-six-wheat.vercel.app",
-                "https://library-management-system-a8k5yxv8o-akshay2336s-projects.vercel.app",
-                "https://chat-test-axkv.onrender.com",
-                "https://library-management-system-icghdnoc0-akshay2336s-projects.vercel.app"
-            )
+            .AllowAnyOrigin()
             .AllowAnyHeader()
             .AllowAnyMethod();
     });
@@ -455,6 +453,83 @@ app.MapPost(
             chatbotId,
             isActive = false
         });
+    })
+    .RequireAuthorization();
+
+// Permanently delete a chatbot and all its associated resources.
+app.MapDelete(
+    "/api/chatbots/{chatbotId:guid}",
+    async (
+        Guid chatbotId,
+        HttpContext httpContext,
+        ChatbotManagementService chatbotService,
+        ILogger<Program> logger,
+        CancellationToken cancellationToken) =>
+    {
+        try
+        {
+            // Get the authenticated business ID from the JWT token.
+            var businessIdValue = httpContext.User
+                .FindFirst("businessId")?.Value;
+
+            if (!Guid.TryParse(businessIdValue, out Guid businessId))
+            {
+                return Results.Unauthorized();
+            }
+
+            // Validate the chatbot ID.
+            if (chatbotId == Guid.Empty)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "A valid chatbot ID is required."
+                });
+            }
+
+            // Delete the chatbot and its associated resources.
+            bool deleted = await chatbotService.DeleteChatbotAsync(
+                chatbotId,
+                businessId,
+                cancellationToken);
+
+            if (!deleted)
+            {
+                return Results.NotFound(new
+                {
+                    message = "Chatbot not found."
+                });
+            }
+
+            return Results.Ok(new
+            {
+                status = "Success",
+                message = "Chatbot and its associated resources deleted successfully.",
+                chatbotId
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Deletion is blocked if a PDF is currently being processed.
+            logger.LogWarning(
+                ex,
+                "Chatbot deletion request was rejected.");
+
+            return Results.Conflict(new
+            {
+                message = ex.Message
+            });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "Chatbot deletion failed for chatbot {ChatbotId}.",
+                chatbotId);
+
+            return Results.Problem(
+                detail: "An error occurred while deleting the chatbot and its associated resources.",
+                statusCode: 500);
+        }
     })
     .RequireAuthorization();
 
@@ -936,8 +1011,6 @@ app.MapGet(
         }
     });
 
-
-
 // Manual PDF indexing endpoint.
 // Do not run this endpoint again.
 app.MapPost(
@@ -1045,11 +1118,12 @@ app.MapPost(
     .RequireAuthorization();
 
 // Main chatbot endpoint.
-// This remains public for the embeddable visitor chatbot.
+// This remains public for visitors using the embeddable chatbot.
 app.MapPost(
     "/api/chat/ask",
     async (
         ChatRequest request,
+        HttpContext httpContext,
         ChatbotManagementService chatbotService,
         EmbeddingService embeddingService,
         AzureSearchService azureSearchService,
@@ -1074,6 +1148,7 @@ app.MapPost(
                 });
             }
 
+            // Find the active chatbot using its public identifier.
             var chatbot =
                 await chatbotService.GetActiveChatbotByPublicIdAsync(
                     request.PublicId);
@@ -1086,10 +1161,67 @@ app.MapPost(
                 });
             }
 
+            // Read the website origin sent by the browser.
+            string origin =
+                httpContext.Request.Headers["Origin"].ToString();
+
+            // Reject requests that do not include a valid Origin header.
+            if (string.IsNullOrWhiteSpace(origin))
+            {
+                return Results.Json(
+                    new
+                    {
+                        message = "The website origin is required."
+                    },
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            // Allow localhost only when running in Development mode.
+            bool isLocalhostDevelopment =
+                app.Environment.IsDevelopment() &&
+                Uri.TryCreate(
+                    origin,
+                    UriKind.Absolute,
+                    out var originUri) &&
+                (originUri.Host.Equals(
+                    "localhost",
+                    StringComparison.OrdinalIgnoreCase) ||
+                 originUri.Host.Equals(
+                    "127.0.0.1",
+                    StringComparison.OrdinalIgnoreCase));
+
+            // For all non-localhost requests, check the registered domains.
+            if (!isLocalhostDevelopment)
+            {
+                bool domainAllowed =
+                    await chatbotService.IsDomainAllowedAsync(
+                        chatbot.BusinessId,
+                        chatbot.ChatbotId,
+                        origin);
+
+                if (!domainAllowed)
+                {
+                    logger.LogWarning(
+                        "Chat request rejected for chatbot {ChatbotId} from origin {Origin}.",
+                        chatbot.ChatbotId,
+                        origin);
+
+                    return Results.Json(
+                        new
+                        {
+                            message =
+                                "This website domain is not authorized to use this chatbot."
+                        },
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+            }
+
+            // Generate an embedding for the visitor's question.
             ReadOnlyMemory<float> questionVector =
                 await embeddingService.GenerateEmbeddingAsync(
                     request.Question);
 
+            // Retrieve relevant PDF chunks for this chatbot only.
             List<PdfChunkDocument> matchingChunks =
                 await azureSearchService.SearchSimilarChunksAsync(
                     questionVector,
@@ -1106,11 +1238,13 @@ app.MapPost(
                 });
             }
 
+            // Build the context from the retrieved PDF chunks.
             string context = string.Join(
                 "\n\n",
                 matchingChunks.Select((chunk, index) =>
                     $"PDF Source {index + 1}:\n{chunk.Content}"));
 
+            // Generate the answer using the retrieved PDF content.
             string answer =
                 await chatService.GenerateAnswerAsync(
                     request.Question,

@@ -16,63 +16,57 @@ import {
   Upload,
   CheckCircle,
   MessageCircle,
+  Trash2,
 } from "lucide-react";
 
 import {
   getCurrentUser,
   getChatbots,
   createChatbot,
+  deleteChatbot,
   getChatbotDocuments,
   uploadChatbotDocument,
   processChatbotDocument,
+  deleteChatbotDocument,
   logoutUser,
 } from "../services/api";
 
 export default function Dashboard() {
   const navigate = useNavigate();
 
-  // Stores the authenticated user's information.
   const [user, setUser] = useState(null);
-
-  // Tracks authentication loading.
   const [loading, setLoading] = useState(true);
 
-  // Stores chatbots returned by the backend.
   const [chatbots, setChatbots] = useState([]);
-
-  // Tracks chatbot loading and errors separately.
   const [chatbotsLoading, setChatbotsLoading] = useState(false);
   const [chatbotError, setChatbotError] = useState("");
 
-  // Controls the responsive sidebar and active section.
+  // Tracks which chatbot is currently being deleted.
+  const [deletingChatbotId, setDeletingChatbotId] = useState(null);
+
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activePage, setActivePage] = useState("Overview");
 
-  // Controls the Create Chatbot form.
   const [showCreateForm, setShowCreateForm] = useState(false);
 
-  // Stores the new chatbot details.
   const [newChatbotName, setNewChatbotName] = useState("");
   const [newWelcomeMessage, setNewWelcomeMessage] = useState("");
   const [newSystemPrompt, setNewSystemPrompt] = useState("");
 
-  // Tracks chatbot creation status.
   const [creatingChatbot, setCreatingChatbot] = useState(false);
   const [createChatbotError, setCreateChatbotError] = useState("");
   const [createChatbotSuccess, setCreateChatbotSuccess] = useState("");
 
-  // Stores the chatbot selected for document management.
   const [selectedChatbotId, setSelectedChatbotId] = useState("");
-
-  // Stores documents belonging to the selected chatbot.
   const [documents, setDocuments] = useState([]);
 
-  // Tracks document loading, uploading and processing.
   const [documentsLoading, setDocumentsLoading] = useState(false);
   const [uploadingDocument, setUploadingDocument] = useState(false);
   const [processingDocumentId, setProcessingDocumentId] = useState(null);
 
-  // Stores the selected PDF and document messages.
+  // Tracks which document is currently being deleted.
+  const [deletingDocumentId, setDeletingDocumentId] = useState(null);
+
   const [selectedFile, setSelectedFile] = useState(null);
   const [documentError, setDocumentError] = useState("");
   const [documentSuccess, setDocumentSuccess] = useState("");
@@ -82,7 +76,6 @@ export default function Dashboard() {
     async function loadUser() {
       const token = sessionStorage.getItem("authToken");
 
-      // Redirect users who are not logged in.
       if (!token) {
         navigate("/login");
         return;
@@ -102,7 +95,7 @@ export default function Dashboard() {
     loadUser();
   }, [navigate]);
 
-  // Load chatbots after the authenticated user's profile is available.
+  // Load chatbots after the user's profile is available.
   useEffect(() => {
     if (!user) return;
 
@@ -182,7 +175,7 @@ export default function Dashboard() {
     }
   }
 
-  // Create a new chatbot for the authenticated business.
+  // Create a new chatbot.
   async function handleCreateChatbot(event) {
     event.preventDefault();
 
@@ -203,12 +196,10 @@ export default function Dashboard() {
         systemPrompt: newSystemPrompt.trim(),
       });
 
-      // Reload the chatbot list after successful creation.
       const chatbotData = await getChatbots();
 
       setChatbots(Array.isArray(chatbotData) ? chatbotData : []);
 
-      // Reset the form.
       setNewChatbotName("");
       setNewWelcomeMessage("");
       setNewSystemPrompt("");
@@ -233,6 +224,68 @@ export default function Dashboard() {
     setNewWelcomeMessage("");
     setNewSystemPrompt("");
     setCreateChatbotError("");
+  }
+
+  // Permanently delete a chatbot and its associated resources.
+  async function handleDeleteChatbot(chatbot) {
+    const chatbotId = chatbot.chatbotId;
+    const chatbotName = chatbot.chatbotName || "this chatbot";
+
+    if (!chatbotId) {
+      setChatbotError("Chatbot ID was not returned by the server.");
+      return;
+    }
+
+    // Ask for confirmation before permanent deletion.
+    const confirmed = window.confirm(
+      `Are you sure you want to permanently delete "${chatbotName}"?\n\n` +
+      "This will permanently delete the chatbot, its PDF files, " +
+      "indexed content, domains and usage records. This action cannot be undone."
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setDeletingChatbotId(chatbotId);
+      setChatbotError("");
+      setCreateChatbotSuccess("");
+      setDocumentError("");
+      setDocumentSuccess("");
+
+      // Call the authenticated backend DELETE endpoint.
+      const result = await deleteChatbot(chatbotId);
+
+      // Remove the deleted chatbot from the dashboard.
+      setChatbots((previousChatbots) =>
+        previousChatbots.filter(
+          (item) => item.chatbotId !== chatbotId
+        )
+      );
+
+      // Clear documents if the deleted chatbot was selected.
+      if (selectedChatbotId === chatbotId) {
+        setSelectedChatbotId("");
+        setDocuments([]);
+        setSelectedFile(null);
+        setDocumentError("");
+        setDocumentSuccess("");
+      }
+
+      // Display the backend success message.
+      setCreateChatbotSuccess(
+        result.message || "Chatbot deleted successfully."
+      );
+    } catch (err) {
+      // Display the backend error, including processing conflicts.
+      setChatbotError(
+        err.response?.data?.message ||
+        err.response?.data?.detail ||
+        err.response?.data?.title ||
+        "Unable to delete chatbot. Please try again."
+      );
+    } finally {
+      setDeletingChatbotId(null);
+    }
   }
 
   // Refresh documents for the selected chatbot.
@@ -261,6 +314,80 @@ export default function Dashboard() {
     }
   }
 
+  // Delete a PDF and its indexed content.
+  async function handleDeleteDocument(document) {
+    const documentId =
+      document.documentId ||
+      document.DocumentId ||
+      document.id ||
+      document.Id;
+
+    const fileName =
+      document.fileName ||
+      document.FileName ||
+      document.originalFileName ||
+      document.OriginalFileName ||
+      "this PDF";
+
+    if (!documentId) {
+      setDocumentError("The document ID was not returned by the server.");
+      return;
+    }
+
+    // Do not allow deletion while this PDF is being processed.
+    if (
+      document.processingStatus === "Processing" ||
+      document.ProcessingStatus === "Processing" ||
+      processingDocumentId === documentId
+    ) {
+      setDocumentError(
+        "This PDF is currently being processed. Try deleting it later."
+      );
+      return;
+    }
+
+    // Ask for confirmation before permanently deleting the PDF.
+    const confirmed = window.confirm(
+      `Are you sure you want to delete "${fileName}"?\n\nThis will permanently delete the original PDF and its indexed content.`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setDeletingDocumentId(documentId);
+      setDocumentError("");
+      setDocumentSuccess("");
+
+      // Call the authenticated backend delete endpoint.
+      const result = await deleteChatbotDocument(
+        selectedChatbotId,
+        documentId
+      );
+
+      // Reload the document list after successful deletion.
+      const documentData = await getChatbotDocuments(
+        selectedChatbotId
+      );
+
+      setDocuments(
+        Array.isArray(documentData) ? documentData : []
+      );
+
+      setDocumentSuccess(
+        result.message || "PDF deleted successfully."
+      );
+    } catch (err) {
+      setDocumentError(
+        err.response?.data?.message ||
+        err.response?.data?.detail ||
+        err.response?.data?.title ||
+        "Unable to delete this PDF. Please try again."
+      );
+    } finally {
+      setDeletingDocumentId(null);
+    }
+  }
+
   // Validate and store the selected PDF.
   function handleFileSelection(event) {
     const file = event.target.files?.[0];
@@ -271,7 +398,6 @@ export default function Dashboard() {
 
     if (!file) return;
 
-    // Only PDF files are accepted.
     if (
       file.type !== "application/pdf" ||
       !file.name.toLowerCase().endsWith(".pdf")
@@ -281,7 +407,6 @@ export default function Dashboard() {
       return;
     }
 
-    // The backend allows a maximum file size of 10 MB.
     if (file.size > 10 * 1024 * 1024) {
       setDocumentError("The PDF file must not exceed 10 MB.");
       event.target.value = "";
@@ -291,7 +416,7 @@ export default function Dashboard() {
     setSelectedFile(file);
   }
 
-  // Upload the selected PDF to the selected chatbot.
+  // Upload the selected PDF.
   async function handleUploadDocument(event) {
     event.preventDefault();
 
@@ -310,7 +435,6 @@ export default function Dashboard() {
       setDocumentError("");
       setDocumentSuccess("");
 
-      // Upload the PDF to Azure Blob Storage through the API.
       await uploadChatbotDocument(
         selectedChatbotId,
         selectedFile
@@ -318,11 +442,9 @@ export default function Dashboard() {
 
       setSelectedFile(null);
 
-      // Clear the file input after upload.
       const fileInput = document.getElementById("pdfUpload");
       if (fileInput) fileInput.value = "";
 
-      // Reload the document list.
       const documentData = await getChatbotDocuments(
         selectedChatbotId
       );
@@ -376,7 +498,6 @@ export default function Dashboard() {
         "Document processed and indexed successfully."
       );
 
-      // Refresh the list after processing.
       const documentData = await getChatbotDocuments(
         selectedChatbotId
       );
@@ -396,7 +517,7 @@ export default function Dashboard() {
     }
   }
 
-  // Open the chat page for a particular chatbot.
+  // Open the chat page for a chatbot.
   function handleOpenChat(chatbot) {
     if (!chatbot.isActive || !chatbot.publicId) {
       return;
@@ -405,13 +526,12 @@ export default function Dashboard() {
     navigate(`/chat/${chatbot.publicId}`);
   }
 
-  // Clear authentication and return to the landing page.
+  // Log out the user.
   function handleLogout() {
     logoutUser();
     navigate("/");
   }
 
-  // Sidebar navigation items.
   const navigationItems = [
     { name: "Overview", icon: LayoutDashboard },
     { name: "My Chatbots", icon: Bot },
@@ -420,7 +540,6 @@ export default function Dashboard() {
     { name: "Settings", icon: Settings },
   ];
 
-  // Display a loading screen while checking authentication.
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
@@ -429,7 +548,6 @@ export default function Dashboard() {
     );
   }
 
-  // Find the selected chatbot for display.
   const selectedChatbot = chatbots.find(
     (chatbot) => chatbot.chatbotId === selectedChatbotId
   );
@@ -453,7 +571,6 @@ export default function Dashboard() {
             : "-translate-x-full lg:translate-x-0"
         }`}
       >
-        {/* Sidebar logo */}
         <div className="h-20 px-6 flex items-center justify-between border-b border-slate-100">
           <Link to="/" className="flex items-center gap-2">
             <div className="bg-blue-600 text-white p-2 rounded-lg">
@@ -474,7 +591,6 @@ export default function Dashboard() {
           </button>
         </div>
 
-        {/* Sidebar navigation */}
         <div className="p-4 flex-1">
           <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider px-3 mb-3">
             Workspace
@@ -491,7 +607,6 @@ export default function Dashboard() {
                     setActivePage(item.name);
                     setSidebarOpen(false);
 
-                    // Select the first chatbot when opening Documents.
                     if (
                       item.name === "Documents" &&
                       !selectedChatbotId &&
@@ -516,7 +631,6 @@ export default function Dashboard() {
           </nav>
         </div>
 
-        {/* Logged-in user information and logout */}
         <div className="border-t border-slate-100 p-4">
           <div className="flex items-center gap-3 mb-4 px-2">
             <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center">
@@ -575,7 +689,6 @@ export default function Dashboard() {
           </div>
         </header>
 
-        {/* Main page content */}
         <div className="p-5 lg:p-8">
 
           {/* Overview section */}
@@ -591,7 +704,6 @@ export default function Dashboard() {
                 </p>
               </div>
 
-              {/* Dashboard summary cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
                 <SummaryCard
                   title="My Chatbots"
@@ -622,7 +734,6 @@ export default function Dashboard() {
                 />
               </div>
 
-              {/* Get started section */}
               <div className="mt-8 bg-white border border-slate-200 rounded-xl p-6">
                 <h3 className="text-lg font-semibold text-slate-900">
                   Get started
@@ -660,7 +771,7 @@ export default function Dashboard() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={handleRefreshChatbots}
-                    disabled={chatbotsLoading || creatingChatbot}
+                    disabled={chatbotsLoading || creatingChatbot || deletingChatbotId !== null}
                     className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-slate-200 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     <RefreshCw
@@ -676,7 +787,7 @@ export default function Dashboard() {
                       setCreateChatbotError("");
                       setCreateChatbotSuccess("");
                     }}
-                    disabled={creatingChatbot}
+                    disabled={creatingChatbot || deletingChatbotId !== null}
                     className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium disabled:opacity-50"
                   >
                     <Plus size={17} />
@@ -685,7 +796,6 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              {/* Chatbot creation success */}
               {createChatbotSuccess && (
                 <div className="mb-5 bg-green-50 border border-green-200 rounded-lg p-4">
                   <p className="text-sm text-green-700">
@@ -694,7 +804,6 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* Create Chatbot form */}
               {showCreateForm && (
                 <div className="mb-6 bg-white border border-slate-200 rounded-xl p-6">
                   <h3 className="text-lg font-semibold text-slate-900 mb-5">
@@ -777,7 +886,6 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* Chatbot loading */}
               {chatbotsLoading && (
                 <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
                   <p className="text-slate-500">
@@ -786,7 +894,6 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* Chatbot API error */}
               {!chatbotsLoading && chatbotError && (
                 <div className="bg-red-50 border border-red-200 rounded-xl p-5">
                   <p className="text-sm text-red-700">
@@ -802,7 +909,6 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* Empty chatbot list */}
               {!chatbotsLoading &&
                 !chatbotError &&
                 chatbots.length === 0 && (
@@ -819,7 +925,6 @@ export default function Dashboard() {
                   </div>
                 )}
 
-              {/* Chatbot cards */}
               {!chatbotsLoading &&
                 !chatbotError &&
                 chatbots.length > 0 && (
@@ -877,7 +982,6 @@ export default function Dashboard() {
                           </p>
                         </div>
 
-                        {/* Manage Documents button */}
                         <button
                           onClick={() => {
                             setSelectedChatbotId(chatbot.chatbotId);
@@ -885,20 +989,46 @@ export default function Dashboard() {
                             setDocumentError("");
                             setDocumentSuccess("");
                           }}
-                          className="mt-5 w-full inline-flex items-center justify-center gap-2 bg-blue-50 hover:bg-blue-100 text-blue-700 px-4 py-2.5 rounded-lg text-sm font-medium"
+                          disabled={deletingChatbotId !== null}
+                          className="mt-5 w-full inline-flex items-center justify-center gap-2 bg-blue-50 hover:bg-blue-100 text-blue-700 px-4 py-2.5 rounded-lg text-sm font-medium disabled:opacity-50"
                         >
                           <FileText size={17} />
                           Manage Documents
                         </button>
 
-                        {/* Chat with this specific chatbot */}
                         <button
                           onClick={() => handleOpenChat(chatbot)}
-                          disabled={!chatbot.isActive || !chatbot.publicId}
+                          disabled={
+                            !chatbot.isActive ||
+                            !chatbot.publicId ||
+                            deletingChatbotId !== null
+                          }
                           className="mt-3 w-full inline-flex items-center justify-center gap-2 bg-green-600 hover:bg-green-700 text-white px-4 py-2.5 rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <MessageCircle size={17} />
                           Chat with Bot
+                        </button>
+
+                        {/* Permanently delete this chatbot. */}
+                        <button
+                          onClick={() => handleDeleteChatbot(chatbot)}
+                          disabled={deletingChatbotId !== null}
+                          className="mt-3 w-full inline-flex items-center justify-center gap-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 px-4 py-2.5 rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {deletingChatbotId === chatbot.chatbotId ? (
+                            <>
+                              <RefreshCw
+                                size={16}
+                                className="animate-spin"
+                              />
+                              Deleting...
+                            </>
+                          ) : (
+                            <>
+                              <Trash2 size={17} />
+                              Delete Chatbot
+                            </>
+                          )}
                         </button>
                       </div>
                     ))}
@@ -920,7 +1050,6 @@ export default function Dashboard() {
                 </p>
               </div>
 
-              {/* Select chatbot */}
               <div className="bg-white border border-slate-200 rounded-xl p-6 mb-6">
                 <label className="block text-sm font-medium text-slate-700 mb-2">
                   Select Chatbot
@@ -1026,7 +1155,6 @@ export default function Dashboard() {
                     </form>
                   </div>
 
-                  {/* Document success message */}
                   {documentSuccess && (
                     <div className="mb-5 bg-green-50 border border-green-200 rounded-lg p-4 flex items-start gap-2">
                       <CheckCircle
@@ -1040,7 +1168,6 @@ export default function Dashboard() {
                     </div>
                   )}
 
-                  {/* Document error message */}
                   {documentError && (
                     <div className="mb-5 bg-red-50 border border-red-200 rounded-lg p-4">
                       <p className="text-sm text-red-700">
@@ -1049,7 +1176,6 @@ export default function Dashboard() {
                     </div>
                   )}
 
-                  {/* Document list heading */}
                   <div className="flex items-center justify-between gap-3 mb-4">
                     <h3 className="text-lg font-semibold text-slate-900">
                       Uploaded Documents
@@ -1057,7 +1183,7 @@ export default function Dashboard() {
 
                     <button
                       onClick={handleRefreshDocuments}
-                      disabled={documentsLoading}
+                      disabled={documentsLoading || deletingDocumentId !== null}
                       className="inline-flex items-center gap-2 px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
                       <RefreshCw
@@ -1068,7 +1194,6 @@ export default function Dashboard() {
                     </button>
                   </div>
 
-                  {/* Document loading */}
                   {documentsLoading && (
                     <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
                       <p className="text-sm text-slate-500">
@@ -1077,7 +1202,6 @@ export default function Dashboard() {
                     </div>
                   )}
 
-                  {/* Empty document list */}
                   {!documentsLoading &&
                     !documentError &&
                     documents.length === 0 && (
@@ -1101,7 +1225,6 @@ export default function Dashboard() {
                   {!documentsLoading && documents.length > 0 && (
                     <div className="space-y-4">
                       {documents.map((document, index) => {
-                        // Support common JSON property casing.
                         const documentId =
                           document.documentId ||
                           document.DocumentId ||
@@ -1121,6 +1244,13 @@ export default function Dashboard() {
                           document.processingStatus ||
                           document.ProcessingStatus ||
                           "Uploaded";
+
+                        const isProcessing =
+                          status === "Processing" ||
+                          processingDocumentId === documentId;
+
+                        const isDeleting =
+                          deletingDocumentId === documentId;
 
                         return (
                           <div
@@ -1150,31 +1280,61 @@ export default function Dashboard() {
                                 </div>
                               </div>
 
-                              <button
-                                onClick={() =>
-                                  handleProcessDocument(document)
-                                }
-                                disabled={
-                                  !documentId ||
-                                  processingDocumentId === documentId
-                                }
-                                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium disabled:opacity-50"
-                              >
-                                {processingDocumentId === documentId ? (
-                                  <>
-                                    <RefreshCw
-                                      size={15}
-                                      className="animate-spin"
-                                    />
-                                    Processing...
-                                  </>
-                                ) : (
-                                  <>
-                                    <CheckCircle size={15} />
-                                    Process PDF
-                                  </>
-                                )}
-                              </button>
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <button
+                                  onClick={() =>
+                                    handleProcessDocument(document)
+                                  }
+                                  disabled={
+                                    !documentId ||
+                                    isProcessing ||
+                                    isDeleting
+                                  }
+                                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                  {processingDocumentId === documentId ? (
+                                    <>
+                                      <RefreshCw
+                                        size={15}
+                                        className="animate-spin"
+                                      />
+                                      Processing...
+                                    </>
+                                  ) : (
+                                    <>
+                                      <CheckCircle size={15} />
+                                      Process PDF
+                                    </>
+                                  )}
+                                </button>
+
+                                <button
+                                  onClick={() =>
+                                    handleDeleteDocument(document)
+                                  }
+                                  disabled={
+                                    !documentId ||
+                                    isProcessing ||
+                                    deletingDocumentId !== null
+                                  }
+                                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                  {isDeleting ? (
+                                    <>
+                                      <RefreshCw
+                                        size={15}
+                                        className="animate-spin"
+                                      />
+                                      Deleting...
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Trash2 size={15} />
+                                      Delete
+                                    </>
+                                  )}
+                                </button>
+                              </div>
                             </div>
                           </div>
                         );
@@ -1186,7 +1346,6 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* Usage placeholder */}
           {activePage === "Usage" && (
             <PlaceholderSection
               title="Usage"
@@ -1194,7 +1353,6 @@ export default function Dashboard() {
             />
           )}
 
-          {/* Settings placeholder */}
           {activePage === "Settings" && (
             <PlaceholderSection
               title="Settings"
