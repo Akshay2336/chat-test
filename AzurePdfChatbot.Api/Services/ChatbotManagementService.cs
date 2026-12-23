@@ -1,3 +1,4 @@
+
 using AzurePdfChatbot.Api.Data;
 using AzurePdfChatbot.Api.Models;
 using Microsoft.EntityFrameworkCore;
@@ -17,12 +18,45 @@ public class ChatbotManagementService
         _documentService = documentService;
     }
 
-    // Creates a chatbot for the authenticated business owner.
+    // Creates a chatbot and automatically registers its website domain.
     public async Task<CreateChatbotResponse> CreateChatbotAsync(
         CreateChatbotRequest request,
         Guid businessId,
         Guid userId)
     {
+        // Read and normalize the domain entered in the dashboard.
+        string domainInput = request.WebsiteDomain?.Trim() ?? "";
+
+        // Allow users to enter example.com or https://example.com.
+        if (!domainInput.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !domainInput.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            domainInput = "https://" + domainInput;
+        }
+
+        // Validate the website URL.
+        if (!Uri.TryCreate(
+            domainInput,
+            UriKind.Absolute,
+            out var domainUri) ||
+            (domainUri.Scheme != Uri.UriSchemeHttp &&
+             domainUri.Scheme != Uri.UriSchemeHttps) ||
+            string.IsNullOrWhiteSpace(domainUri.Host) ||
+            !string.IsNullOrEmpty(domainUri.UserInfo) ||
+            !string.IsNullOrEmpty(domainUri.Query) ||
+            !string.IsNullOrEmpty(domainUri.Fragment) ||
+            domainUri.AbsolutePath != "/")
+        {
+            throw new ArgumentException(
+                "Please enter a valid website domain, such as example.com.");
+        }
+
+        // Store only the normalized hostname, without protocol or path.
+        string websiteDomain = domainUri.Host
+            .TrimEnd('.')
+            .ToLowerInvariant();
+
+        // Create the chatbot.
         var chatbot = new Chatbot
         {
             ChatbotId = Guid.NewGuid(),
@@ -36,9 +70,25 @@ public class ChatbotManagementService
             IsActive = true
         };
 
+        // Automatically register the website domain for this chatbot.
+        var chatbotDomain = new ChatbotDomain
+        {
+            DomainId = Guid.NewGuid(),
+            BusinessId = businessId,
+            ChatbotId = chatbot.ChatbotId,
+            Domain = websiteDomain,
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        // Add both records to the database context.
         _context.Chatbots.Add(chatbot);
+        _context.ChatbotDomains.Add(chatbotDomain);
+
+        // Save the chatbot and domain together.
         await _context.SaveChangesAsync();
 
+        // Return the created chatbot details.
         return new CreateChatbotResponse
         {
             ChatbotId = chatbot.ChatbotId,
@@ -176,7 +226,6 @@ public class ChatbotManagementService
             .ToListAsync(cancellationToken);
 
         // Check every document before deleting anything.
-        // This prevents partial deletion when a PDF is processing.
         if (documents.Any(document =>
             document.ProcessingStatus == "Processing"))
         {
@@ -186,7 +235,6 @@ public class ChatbotManagementService
         }
 
         // Delete each PDF using the existing document deletion service.
-        // This removes its Azure AI Search chunks, Blob file and SQL record.
         foreach (var document in documents)
         {
             await _documentService.DeleteDocumentAsync(
@@ -233,58 +281,57 @@ public class ChatbotManagementService
     }
 
     // Checks whether a website domain is registered and active for a chatbot.
-public async Task<bool> IsDomainAllowedAsync(
-    Guid businessId,
-    Guid chatbotId,
-    string origin)
-{
-    // Validate the website Origin header.
-    if (!Uri.TryCreate(origin, UriKind.Absolute, out var originUri))
+    public async Task<bool> IsDomainAllowedAsync(
+        Guid businessId,
+        Guid chatbotId,
+        string origin)
     {
-        return false;
-    }
-
-    if (originUri.Scheme != Uri.UriSchemeHttp &&
-        originUri.Scheme != Uri.UriSchemeHttps)
-    {
-        return false;
-    }
-
-    // Normalize the requesting website hostname.
-    string requestDomain = originUri.Host
-        .TrimEnd('.')
-        .ToLowerInvariant();
-
-    // Retrieve active domains registered for this chatbot.
-    var registeredDomains = await _context.ChatbotDomains
-        .Where(domain =>
-            domain.BusinessId == businessId &&
-            domain.ChatbotId == chatbotId &&
-            domain.IsActive)
-        .Select(domain => domain.Domain)
-        .ToListAsync();
-
-    // Compare normalized hostnames.
-    return registeredDomains.Any(domain =>
-    {
-        string value = domain.Trim();
-
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var domainUri))
+        // Validate the website Origin header.
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var originUri))
         {
-            if (!Uri.TryCreate(
-                "https://" + value,
-                UriKind.Absolute,
-                out domainUri))
-            {
-                return false;
-            }
+            return false;
         }
 
-        return string.Equals(
-            domainUri.Host.TrimEnd('.'),
-            requestDomain,
-            StringComparison.OrdinalIgnoreCase);
-    });
-}
+        if (originUri.Scheme != Uri.UriSchemeHttp &&
+            originUri.Scheme != Uri.UriSchemeHttps)
+        {
+            return false;
+        }
 
+        // Normalize the requesting website hostname.
+        string requestDomain = originUri.Host
+            .TrimEnd('.')
+            .ToLowerInvariant();
+
+        // Retrieve active domains registered for this chatbot.
+        var registeredDomains = await _context.ChatbotDomains
+            .Where(domain =>
+                domain.BusinessId == businessId &&
+                domain.ChatbotId == chatbotId &&
+                domain.IsActive)
+            .Select(domain => domain.Domain)
+            .ToListAsync();
+
+        // Compare normalized hostnames.
+        return registeredDomains.Any(domain =>
+        {
+            string value = domain.Trim();
+
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var domainUri))
+            {
+                if (!Uri.TryCreate(
+                    "https://" + value,
+                    UriKind.Absolute,
+                    out domainUri))
+                {
+                    return false;
+                }
+            }
+
+            return string.Equals(
+                domainUri.Host.TrimEnd('.'),
+                requestDomain,
+                StringComparison.OrdinalIgnoreCase);
+        });
+    }
 }

@@ -17,6 +17,7 @@ import {
   CheckCircle,
   MessageCircle,
   Trash2,
+  Globe,
 } from "lucide-react";
 
 import {
@@ -50,6 +51,7 @@ export default function Dashboard() {
   const [showCreateForm, setShowCreateForm] = useState(false);
 
   const [newChatbotName, setNewChatbotName] = useState("");
+  const [newWebsiteDomain, setNewWebsiteDomain] = useState("");
   const [newWelcomeMessage, setNewWelcomeMessage] = useState("");
   const [newSystemPrompt, setNewSystemPrompt] = useState("");
 
@@ -175,7 +177,7 @@ export default function Dashboard() {
     }
   }
 
-  // Create a new chatbot.
+  // Create a new chatbot and automatically register its website domain.
   async function handleCreateChatbot(event) {
     event.preventDefault();
 
@@ -187,28 +189,42 @@ export default function Dashboard() {
       return;
     }
 
+    if (!newWebsiteDomain.trim()) {
+      setCreateChatbotError("Please enter your website domain.");
+      return;
+    }
+
     try {
       setCreatingChatbot(true);
 
+      // Send chatbot details and website domain to the backend.
       await createChatbot({
         chatbotName: newChatbotName.trim(),
+        websiteDomain: newWebsiteDomain.trim(),
         welcomeMessage: newWelcomeMessage.trim(),
         systemPrompt: newSystemPrompt.trim(),
       });
 
+      // Refresh the chatbot list after successful creation.
       const chatbotData = await getChatbots();
 
       setChatbots(Array.isArray(chatbotData) ? chatbotData : []);
 
+      // Reset the creation form.
       setNewChatbotName("");
+      setNewWebsiteDomain("");
       setNewWelcomeMessage("");
       setNewSystemPrompt("");
 
       setShowCreateForm(false);
-      setCreateChatbotSuccess("Chatbot created successfully.");
+
+      setCreateChatbotSuccess(
+        "Chatbot created successfully. Your website domain has been registered automatically."
+      );
     } catch (err) {
       setCreateChatbotError(
         err.response?.data?.message ||
+        err.response?.data?.detail ||
         err.response?.data?.title ||
         "Unable to create chatbot. Please try again."
       );
@@ -221,6 +237,7 @@ export default function Dashboard() {
   function handleCancelCreate() {
     setShowCreateForm(false);
     setNewChatbotName("");
+    setNewWebsiteDomain("");
     setNewWelcomeMessage("");
     setNewSystemPrompt("");
     setCreateChatbotError("");
@@ -276,7 +293,6 @@ export default function Dashboard() {
         result.message || "Chatbot deleted successfully."
       );
     } catch (err) {
-      // Display the backend error, including processing conflicts.
       setChatbotError(
         err.response?.data?.message ||
         err.response?.data?.detail ||
@@ -811,6 +827,8 @@ export default function Dashboard() {
                   </h3>
 
                   <form onSubmit={handleCreateChatbot} className="space-y-5">
+
+                    {/* Chatbot name */}
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-2">
                         Chatbot Name *
@@ -828,6 +846,32 @@ export default function Dashboard() {
                       />
                     </div>
 
+                    {/* Website domain */}
+                    <div>
+                      <label className="flex items-center gap-2 text-sm font-medium text-slate-700 mb-2">
+                        <Globe size={16} />
+                        Website Domain *
+                      </label>
+
+                      <input
+                        type="text"
+                        value={newWebsiteDomain}
+                        onChange={(e) => setNewWebsiteDomain(e.target.value)}
+                        placeholder="example.com"
+                        required
+                        maxLength={253}
+                        disabled={creatingChatbot}
+                        autoComplete="url"
+                        className="w-full border border-slate-300 rounded-lg px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100"
+                      />
+
+                      <p className="text-xs text-slate-500 mt-2">
+                        Enter the website where you want to embed this chatbot.
+                        Example: example.com or www.example.com.
+                      </p>
+                    </div>
+
+                    {/* Welcome message */}
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-2">
                         Welcome Message
@@ -843,6 +887,7 @@ export default function Dashboard() {
                       />
                     </div>
 
+                    {/* System prompt */}
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-2">
                         System Prompt
@@ -867,7 +912,11 @@ export default function Dashboard() {
                     <div className="flex flex-wrap gap-3">
                       <button
                         type="submit"
-                        disabled={creatingChatbot || !newChatbotName.trim()}
+                        disabled={
+                          creatingChatbot ||
+                          !newChatbotName.trim() ||
+                          !newWebsiteDomain.trim()
+                        }
                         className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-lg text-sm font-medium disabled:opacity-50"
                       >
                         {creatingChatbot ? "Creating..." : "Create Chatbot"}

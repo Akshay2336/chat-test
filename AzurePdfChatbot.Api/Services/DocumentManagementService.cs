@@ -198,4 +198,82 @@ public class DocumentManagementService
 
         return true;
     }
+
+
+// Creates a chatbot and automatically registers its website domain.
+public async Task<CreateChatbotResponse> CreateChatbotAsync(
+    CreateChatbotRequest request,
+    Guid businessId,
+    Guid userId)
+{
+    // Normalize the website domain before saving it.
+    string websiteDomain = request.WebsiteDomain.Trim();
+
+    // Accept either example.com or https://example.com.
+    if (!Uri.TryCreate(
+        websiteDomain.Contains("://")
+            ? websiteDomain
+            : "https://" + websiteDomain,
+        UriKind.Absolute,
+        out var domainUri) ||
+        (domainUri.Scheme != Uri.UriSchemeHttp &&
+         domainUri.Scheme != Uri.UriSchemeHttps) ||
+        string.IsNullOrWhiteSpace(domainUri.Host) ||
+        domainUri.UserInfo.Length > 0 ||
+        domainUri.Query.Length > 0 ||
+        domainUri.Fragment.Length > 0 ||
+        domainUri.AbsolutePath != "/")
+    {
+        throw new ArgumentException(
+            "Please enter a valid website domain, such as example.com.");
+    }
+
+    websiteDomain = domainUri.Host.TrimEnd('.').ToLowerInvariant();
+
+    // Create the chatbot.
+    var chatbot = new Chatbot
+    {
+        ChatbotId = Guid.NewGuid(),
+        BusinessId = businessId,
+        CreatedByUserId = userId,
+        ChatbotName = request.ChatbotName.Trim(),
+        PublicId = Guid.NewGuid(),
+        WelcomeMessage = request.WelcomeMessage,
+        SystemPrompt = request.SystemPrompt,
+        CreatedAt = DateTime.UtcNow,
+        IsActive = true
+    };
+
+    // Create the allowed website domain record.
+    var chatbotDomain = new ChatbotDomain
+    {
+        DomainId = Guid.NewGuid(),
+        BusinessId = businessId,
+        ChatbotId = chatbot.ChatbotId,
+        Domain = websiteDomain,
+        IsActive = true,
+        CreatedAt = DateTime.UtcNow
+    };
+
+    // Save both records together in one database operation.
+    _context.Chatbots.Add(chatbot);
+    _context.ChatbotDomains.Add(chatbotDomain);
+
+    await _context.SaveChangesAsync();
+
+    // Return the chatbot details.
+    return new CreateChatbotResponse
+    {
+        ChatbotId = chatbot.ChatbotId,
+        BusinessId = chatbot.BusinessId,
+        CreatedByUserId = userId,
+        ChatbotName = chatbot.ChatbotName,
+        PublicId = chatbot.PublicId,
+        WelcomeMessage = chatbot.WelcomeMessage,
+        SystemPrompt = chatbot.SystemPrompt,
+        CreatedAt = chatbot.CreatedAt,
+        IsActive = chatbot.IsActive
+    };
+}
+
 }
